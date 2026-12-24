@@ -2562,14 +2562,12 @@ function UI.RenderStats()
         if q == "" or string.find(string.lower(it.Name .. " " .. it.Value .. " " .. it.Group), q, 1, true) then
             if it.Group ~= curGroup then
                 curGroup = it.Group
-                table.insert(out, "
-[" .. curGroup .. "]")
+                table.insert(out, "\n[" .. curGroup .. "]")
             end
             table.insert(out, string.format("• %s: %s", it.Name, it.Value))
         end
     end
-    State.Labels.StatsBody.Text = (#out > 0) and Core.Trim(table.concat(out, "
-")) or "ไม่พบสเตตัสที่ตรงคำค้น"
+    State.Labels.StatsBody.Text = (#out > 0) and Core.Trim(table.concat(out, "\n")) or "ไม่พบสเตตัสที่ตรงคำค้น"
 end
 
 function UI.RenderInventory()
@@ -2734,9 +2732,7 @@ function UI.RenderBuffMonitor()
         local balPct = (bm.Ticks > 0) and (bm.HasBalloonTicks / bm.Ticks * 100) or 0
         local lastCrash = (#bm.CrashLog > 0) and bm.CrashLog[#bm.CrashLog] or "-"
         State.Labels.BuffMonSummary.Text = string.format(
-            "สถานะ: %s | จับเวลาแล้ว: %s | บัพบนจอตอนนี้: %d บัพ
-Honey เพิ่ม: %s (~%s/ชม.) | กระเป๋า: %.1f%% (สูงสุด %.1f%%)
-มี Hive Balloon: %.0f%% | ตกฮวบ/ออกทุ่ง: %d ครั้ง (ล่าสุด: %s)",
+            "สถานะ: %s | จับเวลาแล้ว: %s | บัพบนจอตอนนี้: %d บัพ\nHoney เพิ่ม: %s (~%s/ชม.) | กระเป๋า: %.1f%% (สูงสุด %.1f%%)\nมี Hive Balloon: %.0f%% | ตกฮวบ/ออกทุ่ง: %d ครั้ง (ล่าสุด: %s)",
             bm.Running and "● กำลังจับเวลาทุก 1 วิ" or "⏸ หยุดชั่วคราว",
             Monitor.FormatClock(bm.Ticks), bm.LastActiveCount,
             Core.FormatNum(bm.HoneyGained), Core.FormatNum(hrRate),
@@ -2770,34 +2766,25 @@ function UI.RenderAll(data)
     local lvTxt = (hive.AvgLevel > 0) and string.format("Lv.%d-%d (เฉลี่ย %.2f)", hive.MinLevel, hive.MaxLevel, hive.AvgLevel) or "อ่านเลเวลไม่ได้"
 
     State.Labels.Overview.Text = string.format(
-        "ผู้เล่น: %s | Cache: %s | ไอคอนในเกมที่ดึงได้: %d รูป
-Honey: %s (รวม %s) | กระเป๋า: %.1f%%
-รัง #%s [%s]: %d/%d ตัว | %s | G:%d Mut:%d BQ:%d
-สร้อย: %d/7 | SSA: %s",
+        "ผู้เล่น: %s | Cache: %s | ไอคอนในเกมที่ดึงได้: %d รูป\nHoney: %s (รวม %s) | กระเป๋า: %.1f%%\nรัง #%s [%s]: %d/%d ตัว | %s | G:%d Mut:%d BQ:%d\nสร้อย: %d/7 | SSA: %s",
         acc.DisplayName, acc.CacheOK and "อ่านครบ" or "Fallback", State.IconCount,
         Core.FormatNum(acc.Honey), Core.FormatNum(acc.TotalHoney), acc.BagPct,
         hive.HiveSlot, hive.Source, hive.OccupiedBees, hive.TotalCells, lvTxt, hive.GiftedCount, hive.MutationCount, hive.BeequipWornCount,
         amu.FoundCount, amu.SSASummary
     )
-    State.Labels.Diag.Text = table.concat(Audit.BuildDiagnosis(data), "
-")
+    State.Labels.Diag.Text = table.concat(Audit.BuildDiagnosis(data), "\n")
     UI.RenderStats()
 
     -- Hive tab
     State.Labels.HiveSummary.Text = string.format(
-        "เจ้าของ: %s | ช่องรัง #%s [%s]
-ผึ้ง: %d/%d (ว่าง %d) | Gifted: %d | Mut: %d | ใส่ Beequip: %d
-สี: ฟ้า=%d แดง=%d ขาว=%d | Mythic=%d Event=%d
-%s",
+        "เจ้าของ: %s | ช่องรัง #%s [%s]\nผึ้ง: %d/%d (ว่าง %d) | Gifted: %d | Mut: %d | ใส่ Beequip: %d\nสี: ฟ้า=%d แดง=%d ขาว=%d | Mythic=%d Event=%d\n%s",
         hive.Owner, hive.HiveSlot, hive.Source, hive.OccupiedBees, hive.TotalCells, hive.EmptyCells,
         hive.GiftedCount, hive.MutationCount, hive.BeequipWornCount,
         hive.ColorCounts.Blue, hive.ColorCounts.Red, hive.ColorCounts.White, hive.ColorCounts.Mythic, hive.ColorCounts.Event, lvTxt
     )
     State.Labels.HiveHist.Text = (#hive.LevelHistLines > 0) and table.concat(hive.LevelHistLines, " | ") or "-"
     UI.RenderBeeGrid()
-    State.Labels.HiveMissing.Text = string.format("สายฟ้าขาด Gifted: %s
-สายแดงขาด Gifted: %s
-Mutation: %s",
+    State.Labels.HiveMissing.Text = string.format("สายฟ้าขาด Gifted: %s\nสายแดงขาด Gifted: %s\nMutation: %s",
         #hive.MissingBlueGifted > 0 and table.concat(hive.MissingBlueGifted, ", ") or "ครบ!",
         #hive.MissingRedGifted > 0 and table.concat(hive.MissingRedGifted, ", ") or "ครบ!",
         #hive.MutationSummary > 0 and table.concat(hive.MutationSummary, ", ") or "-"
@@ -2884,8 +2871,7 @@ Mutation: %s",
             elseif string.find(string.lower(e.Tier), "diamond", 1, true) then tCol = UI.THEME.HeaderBtn
             elseif string.find(string.lower(e.Tier), "gold", 1, true) then tCol = UI.THEME.Amber
             elseif string.find(string.lower(e.Tier), "bronze", 1, true) then tCol = UI.THEME.NeutralBtn end
-            UI.RowCard(amuList, imgId, title, table.concat(bodyParts, "
-"), e.Tier ~= "" and e.Tier or "พบแล้ว", tCol)
+            UI.RowCard(amuList, imgId, title, table.concat(bodyParts, "\n"), e.Tier ~= "" and e.Tier or "พบแล้ว", tCol)
         else
             UI.RowCard(amuList, Core.ResolveIcon(key, "amulet"), title, "ไม่พบข้อมูลสร้อยชนิดนี้", "ไม่มี", UI.THEME.NeutralBtn)
         end
@@ -2896,16 +2882,13 @@ Mutation: %s",
     -- Quests & Badges tab
     State.Labels.Drives.Text = string.format("Red: %d | Blue: %d | White: %d | Glitched: %d", ext.Drives.Red, ext.Drives.Blue, ext.Drives.White, ext.Drives.Glitched)
     State.Labels.Quests.Text = string.format("Polar: x%d | Science: %d | Bucko: %d | Riley: %d | Spirit: %d | Dapper: %d", ext.PolarPower, ext.ScienceEnhancement, ext.BuckoQuests, ext.RileyQuests, ext.SpiritQuests, ext.DapperQuests)
-    State.Labels.Badges.Text = string.format("Grandmaster: %d | Master: %d | Ace: %d
-อื่นๆ: %s", ext.Badges.Grandmaster, ext.Badges.Master, ext.Badges.Ace, #ext.Badges.Other > 0 and table.concat(ext.Badges.Other, ", ") or "-")
+    State.Labels.Badges.Text = string.format("Grandmaster: %d | Master: %d | Ace: %d\nอื่นๆ: %s", ext.Badges.Grandmaster, ext.Badges.Master, ext.Badges.Ace, #ext.Badges.Other > 0 and table.concat(ext.Badges.Other, ", ") or "-")
 
     -- Buffs & System tab (real TileGrid icons!)
     local necLines = {}
     for _, nk in ipairs(Const.NECTAR_NAMES) do table.insert(necLines, string.format("• %s: %s", nk, bn.Nectars[nk] or "-")) end
-    State.Labels.Nectars.Text = table.concat(necLines, "
-")
-    State.Labels.Planters.Text = (#bn.Planters > 0) and table.concat(bn.Planters, "
-") or "-"
+    State.Labels.Nectars.Text = table.concat(necLines, "\n")
+    State.Labels.Planters.Text = (#bn.Planters > 0) and table.concat(bn.Planters, "\n") or "-"
     local buffGrid = State.Containers.BuffGrid
     UI.ClearContainer(buffGrid)
     if bn.BuffItems and #bn.BuffItems > 0 then
@@ -2938,7 +2921,8 @@ function UI.Build()
     sg.Name = "BSS_ThaiInspector_UI"
     sg.ResetOnSpawn = false
     sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    sg.Parent = uiParent
+    local okParent = pcall(function() sg.Parent = uiParent end)
+    if not okParent or not sg.Parent then sg.Parent = PlayerGui end
     State.Gui = sg
 
     -- Compact Atlas-styled floating bar when minimized
@@ -3326,6 +3310,11 @@ env.BSS_ThaiHub_Cleanup = function()
 end
 
 -- ===== Start =====
-UI.Build()
-UI.RenderAll(Scan.RunAll(LocalPlayer))
-Monitor.StartLoop()
+local okStart, errStart = pcall(function()
+    UI.Build()
+    UI.RenderAll(Scan.RunAll(LocalPlayer))
+    Monitor.StartLoop()
+end)
+if not okStart then
+    warn("[BSS_Inspector v" .. Const.VERSION .. "] Start error: " .. tostring(errStart))
+end
