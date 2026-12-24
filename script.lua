@@ -1,5 +1,7 @@
 --====================================================================
--- ผึ้งไทย Inspector v6.2 (Atlas UI + Real-Time Buff Continuity Monitor | 100% Offline)
+-- ผึ้งไทย Inspector v6.3 (Strict Category Icons + Deep Beequip Sync + Buff Monitor | 100% Offline)
+-- v6.3: แยกหมวดรูปไอคอนชัดเจน (bee/gear/beequip/amulet/item/buff) เลิกรูปหลง/สลับข้ามหมวด
+--       + สแกน Beequip ทั้งที่ใส่บนผึ้งและในกล่องครบขึ้น (dynamic cache keys + Honeycomb sync + GUI แยก Equipped/Stored)
 -- v6.2: เพิ่มระบบจับเวลาความต่อเนื่องบัพจริง (Uptime %, จำนวนหลุด, ช่วงขาดนานสุด, Stack เฉลี่ย,
 --       Honey/ชม., ตรวจจับจังหวะหลุดทุ่ง/รีเซ็ตบัพ) + ปุ่มคัดลอกผลวนบัพส่งให้ AI
 -- v6.1: ดีไซน์ใหม่สไตล์ Atlas v1.0 (หัวสีน้ำเงินกรมท่า #25467A + ธีมดำแมตต์ #141517)
@@ -44,7 +46,7 @@ local Monitor = {}
 local UI = {}
 
 -- ===== Constants =====
-Const.VERSION = "6.2"
+Const.VERSION = "6.3"
 
 Const.KNOWN_GEAR = {
     Masks = { "Diamond Mask", "Demon Mask", "Gummy Mask", "Bubble Mask", "Fire Mask", "Honey Mask", "Beekeeper's Mask", "Helmet", "Propeller Hat" },
@@ -154,7 +156,7 @@ State = {
     ReportBox = nil,
     Labels = {},
     Containers = {},
-    IconAtlas = {},
+    Icons = { bee = {}, gear = {}, beequip = {}, amulet = {}, item = {}, buff = {} },
     IconCount = 0,
     GlobalFilter = "",
     ActiveTab = "สรุปรวม",
@@ -264,23 +266,66 @@ function Core.ExtractAssetId(val)
     return ""
 end
 
-function Core.RegisterIcon(rawKey, rawVal)
+local ICON_STOPWORDS = {
+    icon = true, image = true, thumbnail = true, texture = true, sprite = true, decal = true,
+    faceicon = true, portrait = true, img = true, assetid = true, bg = true, background = true,
+    border = true, frame = true, glow = true, outline = true, shadow = true, star = true,
+    check = true, equip = true, unequip = true, equipped = true, storage = true, stored = true,
+    case = true, buy = true, owned = true, max = true, close = true, back = true,
+    blue = true, red = true, white = true, common = true, rare = true, epic = true,
+    legendary = true, mythic = true, event = true, gifted = true, level = true, stats = true,
+    info = true, wax = true, locked = true, active = true, use = true, feed = true,
+    craft = true, upgrade = true, button = true, slot = true, row = true, item = true,
+    tile = true, icontile = true, content = true, header = true, list = true, grid = true,
+    scroll = true, menu = true, panel = true, title = true, label = true, count = true,
+    discard = true, delete = true, rename = true, lock = true, capacity = true, none = true,
+}
+
+function Core.IsBadIconKey(rawKey)
+    local nk = Core.NormalizeKey(rawKey)
+    if #nk < 2 then return true end
+    if ICON_STOPWORDS[nk] then return true end
+    if string.match(nk, "^%d+$") then return true end
+    return false
+end
+
+function Core.IsGoodGuiIcon(obj)
+    if not obj or not (obj:IsA("ImageLabel") or obj:IsA("ImageButton")) then return false end
+    if not obj.Image or obj.Image == "" then return false end
+    if obj.ScaleType == Enum.ScaleType.Slice then return false end
+    local okSz, sz = pcall(function() return obj.AbsoluteSize end)
+    if okSz and sz and sz.X > 0 and sz.Y > 0 then
+        if sz.X < 16 or sz.Y < 16 or sz.X > 136 or sz.Y > 136 then return false end
+        local ratio = math.max(sz.X / sz.Y, sz.Y / sz.X)
+        if ratio > 2.2 then return false end
+    end
+    return true
+end
+
+function Core.RegisterIcon(rawKey, rawVal, category, overwrite)
     local id = Core.ExtractAssetId(rawVal)
     if id == "" then return false end
+    if Core.IsBadIconKey(rawKey) then return false end
+    local cat = (category and State.Icons[category]) and category or "item"
     local nk = Core.NormalizeKey(rawKey)
-    if #nk < 2 then return false end
+    local bucket = State.Icons[cat]
+
     local cleanName = Core.Trim(tostring(rawKey or ""))
-    local lowClean = string.lower(cleanName)
-    local isGeneric = (lowClean == "" or lowClean == "icontile" or lowClean == "tile" or lowClean == "buff" or lowClean == "frame" or lowClean == "imagelabel" or lowClean == "imagebutton" or lowClean == "icon")
-    if not isGeneric and #cleanName >= 3 and #cleanName <= 36 then
+    if #cleanName >= 3 and #cleanName <= 36 then
         local prev = State.IconToName[id]
-        if not prev or (string.find(cleanName, " ", 1, true) and not string.find(prev, " ", 1, true)) then
+        if cat == "buff" then
+            if not prev or not string.find(prev, " ", 1, true) then
+                State.IconToName[id] = cleanName
+            end
+        elseif not prev then
             State.IconToName[id] = cleanName
         end
     end
-    if not State.IconAtlas[nk] then
-        State.IconAtlas[nk] = id
-        State.IconCount = State.IconCount + 1
+
+    if overwrite or not bucket[nk] then
+        local isNew = (bucket[nk] == nil)
+        bucket[nk] = id
+        if isNew then State.IconCount = State.IconCount + 1 end
         return true
     end
     return false
@@ -292,14 +337,17 @@ function Core.ResolveIcon(name, kind)
     if trimmed == "" or trimmed == "-" then return "" end
     local nk = Core.NormalizeKey(trimmed)
     if nk == "" then return "" end
-    if State.IconAtlas[nk] then return State.IconAtlas[nk] end
+    local cat = (kind and State.Icons[kind]) and kind or "item"
+    local bucket = State.Icons[cat]
 
-    local stripped = string.gsub(nk, "bee$", "")
-    if stripped ~= nk and State.IconAtlas[stripped] then return State.IconAtlas[stripped] end
-    if kind == "bee" then
-        if State.IconAtlas[nk .. "bee"] then return State.IconAtlas[nk .. "bee"] end
-        if State.IconAtlas[stripped .. "bee"] then return State.IconAtlas[stripped .. "bee"] end
-    elseif kind == "amulet" then
+    -- Strict exact match inside the requested category ONLY (no cross-category bleed!)
+    if bucket[nk] then return bucket[nk] end
+
+    if cat == "bee" then
+        local stripped = string.gsub(nk, "bee$", "")
+        if stripped ~= "" and bucket[stripped] then return bucket[stripped] end
+        if stripped ~= "" and bucket[stripped .. "bee"] then return bucket[stripped .. "bee"] end
+    elseif cat == "amulet" then
         local amuAliases = {
             star = { "supremestaramulet", "diamondstaramulet", "goldstaramulet", "silverstaramulet", "bronzestaramulet", "staramulet" },
             ant = { "supremeantamulet", "diamondantamulet", "goldantamulet", "silverantamulet", "bronzeantamulet", "antamulet" },
@@ -312,25 +360,19 @@ function Core.ResolveIcon(name, kind)
         local list = amuAliases[nk]
         if list then
             for _, ak in ipairs(list) do
-                if State.IconAtlas[ak] then return State.IconAtlas[ak] end
+                if bucket[ak] then return bucket[ak] end
             end
         end
+    elseif cat == "item" then
+        if bucket[nk .. "egg"] then return bucket[nk .. "egg"] end
+        local noEgg = string.gsub(nk, "egg$", "")
+        if noEgg ~= nk and #noEgg >= 3 and bucket[noEgg] then return bucket[noEgg] end
+    elseif cat == "gear" then
+        if nk == "thesupremesaturator" and bucket["supremesaturator"] then return bucket["supremesaturator"] end
+        if nk == "supremesaturator" and bucket["thesupremesaturator"] then return bucket["thesupremesaturator"] end
     end
 
-    -- Soft suffix strip (egg/amulet/planter/beequip/boots/mask)
-    for _, suf in ipairs({ "amulet", "planter", "beequip", "token", "egg" }) do
-        local s2 = string.gsub(nk, suf .. "$", "")
-        if s2 ~= nk and #s2 >= 3 and State.IconAtlas[s2] then return State.IconAtlas[s2] end
-    end
-
-    -- Substring fallback for longer distinctive keys
-    if #nk >= 5 then
-        for k, id in pairs(State.IconAtlas) do
-            if #k >= 5 and (string.find(k, nk, 1, true) or string.find(nk, k, 1, true)) then
-                return id
-            end
-        end
-    end
+    -- Never return a random substring match from another item/category
     return ""
 end
 
@@ -811,20 +853,82 @@ function Scan.Equipment(cache)
             end
         end
 
-        -- Check ALL real BSS Beequip / Toy containers!
-        ingestList(cache.EquippedToys, true)
-        ingestList(cache.EquippedBeequips, true)
-        ingestList(cache.ToyCase, false)
-        ingestList(cache.BeequipCase, false)
-        for _, key in ipairs({ "Toys", "Beequips" }) do
-            local sub = cache[key]
-            if type(sub) == "table" then
-                if type(sub.Equipped) == "table" then ingestList(sub.Equipped, true) end
-                if type(sub.Case) == "table" then ingestList(sub.Case, false) end
-                if type(sub.Storage) == "table" then ingestList(sub.Storage, false) end
-                if type(sub.Stored) == "table" then ingestList(sub.Stored, false) end
-                if type(sub.Equipped) ~= "table" and type(sub.Case) ~= "table" and type(sub.Storage) ~= "table" and type(sub.Stored) ~= "table" then
-                    ingestList(sub, false)
+        local function parseBqItem(k, item, forceEquipped, slotHint)
+            if type(item) ~= "table" then return end
+            local nm = item.Type or item.Name or item.N or item.T or item.Kind or item.Beequip or item.BeequipType
+            if type(nm) == "string" and nm ~= "" and #nm <= 36 and not Core.IsBadIconKey(nm) then
+                local slot = slotHint or item.Slot or item.BeeSlot or item.EquippedSlot or item.EquippedTo or item.OwnerSlot or item.Cell or item.Bee
+                local isEq = forceEquipped or (slot ~= nil and slot ~= false and slot ~= "") or item.Equipped == true or item.Active == true
+                local slotStr = ""
+                if type(slot) == "table" then
+                    local sc = slot[1] or slot.Col or slot.X
+                    local sr = slot[2] or slot.Row or slot.Y
+                    if sc and sr then slotStr = "C" .. tostring(sc) .. "," .. tostring(sr) end
+                elseif slot ~= nil and slot ~= false and slot ~= "" then
+                    slotStr = tostring(slot)
+                end
+                local idStr = tostring(item.ID or item.Id or item.GUID or k)
+                local desc = Core.FormatBeequipShort(item)
+                local entry = { Name = nm, Slot = slotStr, Id = idStr, Desc = desc, Raw = item }
+                res.BeequipById[idStr] = entry
+                if isEq then
+                    if not seenEq[idStr .. desc] then
+                        seenEq[idStr .. desc] = true
+                        table.insert(res.EquippedBeequips, entry)
+                    end
+                    if slotStr ~= "" then
+                        res.BeequipBySlot[slotStr] = entry
+                        local rc = string.match(slotStr, "(%d+[,%-%_]%d+)")
+                        if rc then res.BeequipBySlot["C" .. rc] = entry end
+                        local num = string.match(slotStr, "^(%d+)$")
+                        if num then res.BeequipBySlot[num] = entry end
+                    end
+                else
+                    if not seenSt[idStr .. desc] then
+                        seenSt[idStr .. desc] = true
+                        table.insert(res.StoredBeequips, entry)
+                    end
+                end
+            end
+        end
+
+        local function ingestAny(tbl, forceEquipped, depth, visited)
+            if type(tbl) ~= "table" or depth > 3 then return end
+            visited = visited or {}
+            if visited[tbl] then return end
+            visited[tbl] = true
+            local isItem = (type(tbl.Type) == "string" or type(tbl.Name) == "string" or type(tbl.BeequipType) == "string")
+                and (tbl.Wax ~= nil or tbl.Waxes ~= nil or tbl.Potential ~= nil or tbl.Mods ~= nil or tbl.Stats ~= nil or tbl.Buffs ~= nil or tbl.Slot ~= nil or tbl.Equipped ~= nil or tbl.Level ~= nil or tbl.Lvl ~= nil)
+            if isItem then
+                parseBqItem("item", tbl, forceEquipped, nil)
+                return
+            end
+            for k, v in pairs(tbl) do
+                if type(v) == "table" then
+                    local kl = string.lower(tostring(k))
+                    local childForceEq = forceEquipped or (string.find(kl, "equip", 1, true) ~= nil) or (kl == "active")
+                    local vIsItem = (type(v.Type) == "string" or type(v.Name) == "string" or type(v.BeequipType) == "string")
+                        and not (kl == "equipped" or kl == "active" or kl == "case" or kl == "storage" or kl == "stored" or kl == "slots")
+                    if vIsItem then
+                        local slotHint = nil
+                        if string.match(tostring(k), "^C?%d+[,%-%_]%d+$") then slotHint = tostring(k) end
+                        parseBqItem(k, v, childForceEq, slotHint)
+                    else
+                        local nextForce = childForceEq
+                        if kl == "case" or kl == "storage" or kl == "stored" then nextForce = false end
+                        ingestAny(v, nextForce, depth + 1, visited)
+                    end
+                end
+            end
+        end
+
+        -- Dynamic scan across ALL cache keys containing "beequip" or "toy"
+        for k, v in pairs(cache) do
+            if type(v) == "table" then
+                local kl = string.lower(tostring(k))
+                if string.find(kl, "beequip", 1, true) or string.find(kl, "toy", 1, true) then
+                    local forceEq = (string.find(kl, "equip", 1, true) ~= nil) and not (string.find(kl, "case", 1, true) or string.find(kl, "stor", 1, true))
+                    ingestAny(v, forceEq, 0, {})
                 end
             end
         end
@@ -858,26 +962,93 @@ function Scan.Equipment(cache)
         end
     end
 
-    -- Clean PlayerGui Beequip fallback (filter out header words & tooltip description sentences!)
-    if #res.EquippedBeequips == 0 and #res.StoredBeequips == 0 then
-        local skipWords = { equipped = true, storage = true, stored = true, case = true, unequip = true, equip = true, beequips = true, discard = true, delete = true, rename = true, lock = true }
+    -- Smart PlayerGui Beequip fallback (runs if Equipped OR Stored is empty!)
+    if #res.EquippedBeequips == 0 or #res.StoredBeequips == 0 then
+        local skipWords = { equipped = true, storage = true, stored = true, case = true, unequip = true, equip = true, beequips = true, discard = true, delete = true, rename = true, lock = true, wax = true, waxes = true, stats = true, info = true, close = true }
         pcall(function()
             local root = Core.GetGuiMenusRoot()
             if not root then return end
-            for _, obj in ipairs(root:GetDescendants()) do
-                if (obj:IsA("Frame") or obj:IsA("ScrollingFrame")) and string.find(string.lower(obj.Name), "beequip", 1, true) then
-                    for _, d in ipairs(obj:GetDescendants()) do
+            local seenEqNames, seenStNames = {}, {}
+            for _, e in ipairs(res.EquippedBeequips) do seenEqNames[string.lower(e.Name)] = true end
+            for _, s in ipairs(res.StoredBeequips) do seenStNames[string.lower(s.Name)] = true end
+
+            for _, m in ipairs(root:GetChildren()) do
+                if m:IsA("GuiObject") and string.find(string.lower(m.Name), "beequip", 1, true) then
+                    -- Find Y position of "Equipped" and "Case"/"Storage" section headers if present
+                    local eqHeaderY, caseHeaderY = nil, nil
+                    for _, d in ipairs(m:GetDescendants()) do
                         if d:IsA("TextLabel") and d.Text then
-                            local txt = Core.Trim(d.Text)
-                            local low = string.lower(txt)
-                            local isSentence = (string.find(txt, ".", 1, true) ~= nil) or (#txt > 32)
-                            if #txt >= 3 and not isSentence and not skipWords[low] and not string.find(low, "beequip", 1, true) and not string.find(low, "capacity", 1, true) and string.find(txt, "^[A-Z]") then
-                                local dup = false
-                                for _, ex in ipairs(res.StoredBeequips) do
-                                    if ex.Name == txt then dup = true break end
+                            local lt = string.lower(Core.Trim(d.Text))
+                            local okY, py = pcall(function() return d.AbsolutePosition.Y end)
+                            if okY and py then
+                                if not eqHeaderY and (lt == "equipped" or string.find(lt, "^equipped%s*%(", 1)) then
+                                    eqHeaderY = py
+                                elseif not caseHeaderY and (lt == "case" or lt == "storage" or string.find(lt, "^case%s*%(", 1) or string.find(lt, "^storage%s*%(", 1)) then
+                                    caseHeaderY = py
                                 end
-                                if not dup and #res.StoredBeequips < 30 then
-                                    table.insert(res.StoredBeequips, { Name = txt, Slot = "", Id = txt, Desc = txt, Raw = nil })
+                            end
+                        end
+                    end
+
+                    local seenCards = {}
+                    for _, card in ipairs(m:GetDescendants()) do
+                        if (card:IsA("Frame") or card:IsA("ImageButton") or card:IsA("TextButton")) and not seenCards[card] then
+                            local bestTxt = ""
+                            local bestImg = ""
+                            local hasUnequip = false
+                            for _, ch in ipairs(card:GetChildren()) do
+                                if ch:IsA("TextLabel") or ch:IsA("TextButton") then
+                                    local t = Core.Trim(ch.Text or "")
+                                    local lt = string.lower(t)
+                                    if lt == "unequip" or string.find(lt, "unequip", 1, true) then hasUnequip = true end
+                                    local isSentence = (string.find(t, ".", 1, true) ~= nil) or (#t > 32)
+                                    if #t >= 3 and not isSentence and not skipWords[lt] and not Core.IsBadIconKey(t) and not string.find(lt, "beequip", 1, true) and not string.find(lt, "capacity", 1, true) and not string.match(t, "^[%d%p%s]+$") and string.find(t, "^[A-Z]") then
+                                        if #t > #bestTxt then bestTxt = t end
+                                    end
+                                elseif Core.IsGoodGuiIcon(ch) then
+                                    local aid = Core.ExtractAssetId(ch.Image)
+                                    if aid ~= "" and bestImg == "" then bestImg = aid end
+                                end
+                            end
+
+                            if bestTxt ~= "" then
+                                seenCards[card] = true
+                                if bestImg ~= "" then Core.RegisterIcon(bestTxt, bestImg, "beequip", false) end
+
+                                local isEq = hasUnequip
+                                if not isEq then
+                                    local anc = card
+                                    for _ = 1, 5 do
+                                        anc = anc and anc.Parent
+                                        if not anc or anc == m then break end
+                                        local al = string.lower(anc.Name)
+                                        if string.find(al, "equip", 1, true) and not string.find(al, "beequip", 1, true) and not string.find(al, "case", 1, true) then
+                                            isEq = true
+                                            break
+                                        elseif string.find(al, "case", 1, true) or string.find(al, "stor", 1, true) then
+                                            isEq = false
+                                            break
+                                        end
+                                    end
+                                end
+                                if not isEq and eqHeaderY and caseHeaderY and eqHeaderY < caseHeaderY then
+                                    local okY, cy = pcall(function() return card.AbsolutePosition.Y end)
+                                    if okY and cy and cy > eqHeaderY and cy < caseHeaderY then
+                                        isEq = true
+                                    end
+                                end
+
+                                local keyLow = string.lower(bestTxt)
+                                if isEq then
+                                    if #res.EquippedBeequips < 30 and not seenEqNames[keyLow] then
+                                        seenEqNames[keyLow] = true
+                                        table.insert(res.EquippedBeequips, { Name = bestTxt, Slot = "", Id = bestTxt, Desc = bestTxt, Raw = nil })
+                                    end
+                                else
+                                    if #res.StoredBeequips < 36 and not seenStNames[keyLow] and not seenEqNames[keyLow] then
+                                        seenStNames[keyLow] = true
+                                        table.insert(res.StoredBeequips, { Name = bestTxt, Slot = "", Id = bestTxt, Desc = bestTxt, Raw = nil })
+                                    end
                                 end
                             end
                         end
@@ -1171,20 +1342,53 @@ function Scan.Hive(cache, equipData, targetPlayer)
         elseif mutRaw ~= nil and tostring(mutRaw) ~= "" then
             mutStr = tostring(mutRaw)
         end
-        local bqRaw = cell.Toy or cell.Beequip or cell.Equip or cell.EquippedToy or cell.EQ
+        local bqRaw = cell.Toy or cell.Beequip or cell.Equip or cell.EquippedToy or cell.EQ or cell.BQ or cell.Accessory
+        if bqRaw == nil then
+            for _, v in pairs(cell) do
+                if type(v) == "table" and (type(v.Type) == "string" or type(v.Name) == "string") then
+                    if v.Wax ~= nil or v.Waxes ~= nil or v.Stats ~= nil or v.Mods ~= nil or v.Buffs ~= nil or v.Potential ~= nil then
+                        bqRaw = v
+                        break
+                    end
+                end
+            end
+        end
+        local bqName = ""
         local bqStr = ""
         if type(bqRaw) == "table" then
+            bqName = tostring(bqRaw.Type or bqRaw.Name or bqRaw.Item or "")
             bqStr = Core.FormatBeequipShort(bqRaw)
         elseif type(bqRaw) == "string" and bqRaw ~= "" then
             local linked = bqById[bqRaw]
+            bqName = linked and linked.Name or bqRaw
             bqStr = linked and linked.Desc or bqRaw
         elseif type(bqRaw) == "number" then
             local linked = bqById[tostring(bqRaw)]
-            if linked then bqStr = linked.Desc end
+            if linked then
+                bqName = linked.Name
+                bqStr = linked.Desc
+            end
         end
         if bqStr == "" then
             local linked = bqBySlot[slotLabel] or bqBySlot[string.gsub(slotLabel, "^C", "")]
-            if linked then bqStr = linked.Desc end
+            if linked then
+                bqName = linked.Name
+                bqStr = linked.Desc
+            end
+        end
+        -- Sync Beequip worn on LocalPlayer hive cell back into equipData.EquippedBeequips
+        if isMe and bqStr ~= "" and bqStr ~= "-" and equipData and equipData.EquippedBeequips then
+            local cleanNm = (bqName ~= "") and bqName or (string.match(bqStr, "^([^%(]+)") or bqStr)
+            cleanNm = Core.Trim(cleanNm)
+            if not bqBySlot[slotLabel] then
+                local dup = false
+                for _, ex in ipairs(equipData.EquippedBeequips) do
+                    if ex.Slot == slotLabel and ex.Desc == bqStr then dup = true break end
+                end
+                local entry = { Name = cleanNm, Slot = slotLabel, Id = slotLabel, Desc = bqStr, Raw = (type(bqRaw) == "table" and bqRaw or nil) }
+                bqBySlot[slotLabel] = entry
+                if not dup then table.insert(equipData.EquippedBeequips, entry) end
+            end
         end
         recordSlot(slotLabel, bType, gifted, lv, mutStr, bqStr, bondVal)
     end
@@ -1372,117 +1576,80 @@ function Scan.QuestsMilestonesAndExtras(cache, invData)
 end
 
 function Scan.BuildIconAtlas()
-    -- 100% Read-Only & Offline: harvest real rbxassetid:// icons from live client memory/GUI
-    local function scanModuleTable(tbl, depth)
+    -- 100% Read-Only & Offline: harvest real rbxassetid:// icons strictly separated by category
+    local function scanModuleTable(tbl, cat, depth, visited)
         if type(tbl) ~= "table" or depth > 3 then return end
+        visited = visited or {}
+        if visited[tbl] then return end
+        visited[tbl] = true
         for k, v in pairs(tbl) do
             if type(v) == "table" then
-                local entryName = (type(v.Name) == "string" and v.Name) or (type(v.DisplayName) == "string" and v.DisplayName) or (type(k) == "string" and k) or ""
+                local entryName = (type(v.Name) == "string" and v.Name) or (type(v.DisplayName) == "string" and v.DisplayName) or (type(v.Type) == "string" and v.Type) or (type(k) == "string" and k) or ""
+                local foundIcon = false
                 for _, fk in ipairs({ "Icon", "Image", "Thumbnail", "Texture", "Sprite", "FaceIcon", "Decal", "Portrait", "Img", "AssetId" }) do
                     local fv = v[fk]
-                    if fv ~= nil and entryName ~= "" then
-                        Core.RegisterIcon(entryName, fv)
-                        if type(k) == "string" then Core.RegisterIcon(k, fv) end
-                        if type(v.Type) == "string" then Core.RegisterIcon(v.Type, fv) end
+                    if fv ~= nil and entryName ~= "" and not Core.IsBadIconKey(entryName) then
+                        if Core.RegisterIcon(entryName, fv, cat, true) then foundIcon = true end
+                        if type(k) == "string" and not Core.IsBadIconKey(k) then
+                            Core.RegisterIcon(k, fv, cat, true)
+                        end
+                        if type(v.Type) == "string" and not Core.IsBadIconKey(v.Type) then
+                            Core.RegisterIcon(v.Type, fv, cat, true)
+                        end
                     end
                 end
-                if depth < 2 and (type(v.Icon) == nil or type(k) == "string") then
-                    -- Handle nested icon tables (e.g., EggTypes.GetTypes() or Accessories[slot][name])
-                    if not v.Icon and not v.Image then
-                        scanModuleTable(v, depth + 1)
-                    end
+                if not foundIcon and depth < 2 then
+                    scanModuleTable(v, cat, depth + 1, visited)
                 end
-            elseif type(k) == "string" then
-                Core.RegisterIcon(k, v)
             end
         end
     end
 
-    -- Source 1: ReplicatedStorage game data modules
-    local modNames = {
-        "EggTypes", "BeeTypes", "CollectorTypes", "Accessories", "BeequipTypes",
-        "AmuletTypes", "PlanterTypes", "BuffTileTypes", "BootsTypes", "BackpackTypes",
-        "HatTypes", "BeltTypes", "GuardTypes", "SprinklerTypes", "ToyTypes", "ItemTypes",
-        "Buffs", "PassiveTypes", "AbilityTypes", "TileTypes",
+    -- Source 1: Authoritative ReplicatedStorage modules mapped explicitly to each category
+    local modSpecs = {
+        { Name = "BeeTypes", Cat = "bee" },
+        { Name = "EggTypes", Cat = "item" },
+        { Name = "PlanterTypes", Cat = "item" },
+        { Name = "ItemTypes", Cat = "item" },
+        { Name = "BeequipTypes", Cat = "beequip" },
+        { Name = "ToyTypes", Cat = "beequip" },
+        { Name = "AmuletTypes", Cat = "amulet" },
+        { Name = "CollectorTypes", Cat = "gear" },
+        { Name = "Accessories", Cat = "gear" },
+        { Name = "BootsTypes", Cat = "gear" },
+        { Name = "BackpackTypes", Cat = "gear" },
+        { Name = "HatTypes", Cat = "gear" },
+        { Name = "BeltTypes", Cat = "gear" },
+        { Name = "GuardTypes", Cat = "gear" },
+        { Name = "SprinklerTypes", Cat = "gear" },
+        { Name = "BuffTileTypes", Cat = "buff" },
+        { Name = "Buffs", Cat = "buff" },
+        { Name = "PassiveTypes", Cat = "buff" },
+        { Name = "AbilityTypes", Cat = "buff" },
+        { Name = "TileTypes", Cat = "buff" },
     }
-    for _, mn in ipairs(modNames) do
+    for _, spec in ipairs(modSpecs) do
         pcall(function()
-            local mod = ReplicatedStorage:FindFirstChild(mn)
+            local mod = ReplicatedStorage:FindFirstChild(spec.Name)
             if not mod then
                 for _, ch in ipairs(ReplicatedStorage:GetDescendants()) do
-                    if ch.Name == mn and ch:IsA("ModuleScript") then mod = ch break end
+                    if ch.Name == spec.Name and ch:IsA("ModuleScript") then mod = ch break end
                 end
             end
             if not mod or not mod:IsA("ModuleScript") then return end
             local okReq, t = pcall(require, mod)
             if not okReq or type(t) ~= "table" then return end
-            scanModuleTable(t, 0)
+            scanModuleTable(t, spec.Cat, 0, {})
             for _, getter in ipairs({ "GetTypes", "GetAll", "Get" }) do
                 if type(t[getter]) == "function" then
                     local okG, gt = pcall(function() return t[getter]() end)
-                    if okG and type(gt) == "table" then scanModuleTable(gt, 0) end
+                    if okG and type(gt) == "table" then scanModuleTable(gt, spec.Cat, 0, {}) end
                 end
             end
         end)
     end
 
-    -- Source 2: PlayerGui.ScreenGui.Menus (Eggs, Bees, Amulets, Beequips, Badges, Shop, StickerBook)
-    pcall(function()
-        local root = Core.GetGuiMenusRoot()
-        if not root then return end
-        local wantMenus = { eggs = true, bees = true, amulets = true, amulet = true, beequips = true, badges = true, shop = true, stickerbook = true, stickers = true, toys = true }
-        local function harvestRow(container)
-            local img = ""
-            local bestTxt = ""
-            local imgs, txts = 0, 0
-            for _, ch in ipairs(container:GetChildren()) do
-                if (ch:IsA("ImageLabel") or ch:IsA("ImageButton")) and ch.Image ~= "" then
-                    local aid = Core.ExtractAssetId(ch.Image)
-                    if aid ~= "" then img = aid imgs = imgs + 1 end
-                elseif ch:IsA("TextLabel") and ch.Text and #ch.Text >= 3 and #ch.Text <= 34 then
-                    local t = Core.Trim(ch.Text)
-                    if not string.match(t, "^[%d%p%s]+$") and not string.match(t, "^[xX]%d") and not string.find(t, ":", 1, true) then
-                        if bestTxt == "" or #t < #bestTxt then bestTxt = t end
-                        txts = txts + 1
-                    end
-                end
-            end
-            if img ~= "" then
-                if bestTxt ~= "" then Core.RegisterIcon(bestTxt, img) end
-                local fn = Core.Trim(container.Name)
-                if #fn >= 3 and not string.match(fn, "^Frame") and not string.match(fn, "^Item") and not string.match(fn, "^Row") and not string.match(fn, "^Slot") and fn ~= "Content" and fn ~= "Tile" then
-                    Core.RegisterIcon(fn, img)
-                end
-            end
-            -- Also inspect direct child Icon ImageLabels inside titled rows
-            if imgs == 0 then
-                local foundImg = container:FindFirstChildWhichIsA("ImageLabel", true)
-                if foundImg then
-                    local aid = Core.ExtractAssetId(foundImg.Image)
-                    if aid ~= "" then
-                        local fn = Core.Trim(container.Name)
-                        if #fn >= 3 and not string.match(fn, "^Frame") and not string.match(fn, "^Row") and not string.match(fn, "^Scroll") then
-                            Core.RegisterIcon(fn, aid)
-                        end
-                    end
-                end
-            end
-        end
-
-        for _, m in ipairs(root:GetChildren()) do
-            if m:IsA("GuiObject") and wantMenus[string.lower(m.Name)] then
-                local seenN = 0
-                for _, d in ipairs(m:GetDescendants()) do
-                    if d:IsA("Frame") or d:IsA("ImageButton") or d:IsA("TextButton") then
-                        seenN = seenN + 1
-                        if seenN <= 650 then harvestRow(d) end
-                    end
-                end
-            end
-        end
-    end)
-
-    -- Source 3: workspace.Honeycombs bee face decals / images
+    -- Source 2: workspace.Honeycombs -> strictly "bee" category (never overwrites BeeTypes)
     pcall(function()
         local hives = workspace:FindFirstChild("Honeycombs")
         if not hives then return end
@@ -1492,23 +1659,35 @@ function Scan.BuildIconAtlas()
                 for _, cell in ipairs(cells:GetChildren()) do
                     local ct = cell:FindFirstChild("CellType")
                     local bType = (ct and ct:IsA("StringValue")) and Core.Trim(ct.Value) or ""
-                    if bType ~= "" and bType ~= "Empty" then
+                    if bType ~= "" and bType ~= "Empty" and not Core.IsBadIconKey(bType) then
+                        local bestAid = ""
                         for _, d in ipairs(cell:GetDescendants()) do
+                            local nmL = string.lower(d.Name)
                             if d:IsA("Decal") or d:IsA("Texture") then
                                 local aid = Core.ExtractAssetId(d.Texture)
                                 if aid ~= "" then
-                                    Core.RegisterIcon(bType, aid)
-                                    Core.RegisterIcon(bType .. " Bee", aid)
-                                    break
+                                    if string.find(nmL, "face", 1, true) or string.find(nmL, "icon", 1, true) or string.find(nmL, "bee", 1, true) or string.find(nmL, "decal", 1, true) then
+                                        bestAid = aid
+                                        break
+                                    elseif bestAid == "" then
+                                        bestAid = aid
+                                    end
                                 end
                             elseif d:IsA("ImageLabel") and d.Image ~= "" then
                                 local aid = Core.ExtractAssetId(d.Image)
                                 if aid ~= "" then
-                                    Core.RegisterIcon(bType, aid)
-                                    Core.RegisterIcon(bType .. " Bee", aid)
-                                    break
+                                    if string.find(nmL, "face", 1, true) or string.find(nmL, "icon", 1, true) or string.find(nmL, "bee", 1, true) then
+                                        bestAid = aid
+                                        break
+                                    elseif bestAid == "" then
+                                        bestAid = aid
+                                    end
                                 end
                             end
+                        end
+                        if bestAid ~= "" then
+                            Core.RegisterIcon(bType, bestAid, "bee", false)
+                            Core.RegisterIcon(bType .. " Bee", bestAid, "bee", false)
                         end
                     end
                 end
@@ -1516,16 +1695,75 @@ function Scan.BuildIconAtlas()
         end
     end)
 
-    -- Source 4: Live Buffs in PlayerGui.ScreenGui.TileGrid
+    -- Source 3: PlayerGui.ScreenGui.Menus strictly scoped per menu category
+    pcall(function()
+        local root = Core.GetGuiMenusRoot()
+        if not root then return end
+        local menuCats = {
+            eggs = "item",
+            bees = "bee",
+            amulets = "amulet",
+            amulet = "amulet",
+            beequips = "beequip",
+            toys = "beequip",
+            shop = "gear",
+        }
+        local function harvestRow(container, cat)
+            local img = ""
+            local bestTxt = ""
+            local bestImgScore = -1
+            for _, ch in ipairs(container:GetChildren()) do
+                if Core.IsGoodGuiIcon(ch) then
+                    local aid = Core.ExtractAssetId(ch.Image)
+                    if aid ~= "" then
+                        local score = 1
+                        local okSz, sz = pcall(function() return ch.AbsoluteSize end)
+                        if okSz and sz and sz.X > 0 and sz.Y > 0 then
+                            local ratio = math.max(sz.X / sz.Y, sz.Y / sz.X)
+                            if ratio <= 1.35 and sz.X >= 24 and sz.X <= 96 then score = 3
+                            elseif ratio <= 1.8 then score = 2 end
+                        end
+                        if score > bestImgScore then
+                            bestImgScore = score
+                            img = aid
+                        end
+                    end
+                elseif ch:IsA("TextLabel") and ch.Text and #ch.Text >= 3 and #ch.Text <= 32 then
+                    local t = Core.Trim(ch.Text)
+                    if not string.find(t, ".", 1, true) and not string.find(t, ":", 1, true) and not string.match(t, "^[%d%p%s]+$") and not string.match(t, "^[xX]%d") and not Core.IsBadIconKey(t) then
+                        if #t > #bestTxt then bestTxt = t end
+                    end
+                end
+            end
+            if img ~= "" and bestTxt ~= "" then
+                Core.RegisterIcon(bestTxt, img, cat, false)
+            end
+        end
+
+        for _, m in ipairs(root:GetChildren()) do
+            local cat = m:IsA("GuiObject") and menuCats[string.lower(m.Name)] or nil
+            if cat then
+                local seenN = 0
+                for _, d in ipairs(m:GetDescendants()) do
+                    if d:IsA("Frame") or d:IsA("ImageButton") or d:IsA("TextButton") then
+                        seenN = seenN + 1
+                        if seenN <= 650 then harvestRow(d, cat) end
+                    end
+                end
+            end
+        end
+    end)
+
+    -- Source 4: Live Buffs in PlayerGui.ScreenGui.TileGrid -> strictly "buff" category
     pcall(function()
         local sg = PlayerGui:FindFirstChild("ScreenGui")
         local grid = sg and sg:FindFirstChild("TileGrid")
         if not grid then return end
         for _, tile in ipairs(grid:GetChildren()) do
-            if tile:IsA("GuiObject") and tile.Visible and tile.Name ~= "" and tile.Name ~= "Tile" and tile.Name ~= "IconTile" then
+            if tile:IsA("GuiObject") and tile.Visible and not Core.IsGenericTileName(tile.Name) then
                 for _, d in ipairs(tile:GetDescendants()) do
                     if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
-                        if Core.RegisterIcon(tile.Name, d.Image) then break end
+                        if Core.RegisterIcon(tile.Name, d.Image, "buff", false) then break end
                     end
                 end
             end
@@ -2086,19 +2324,38 @@ function Report.BuildDebugKeyDump()
             end
         end
 
-        for _, nm in ipairs({ "Toys", "EquippedToys", "ToyCase", "Beequips", "EquippedBeequips", "BeequipCase", "Amulets", "EquippedAmulets", "Modifiers", "Nectars" }) do
-            local sub = cache[nm]
-            if type(sub) == "table" then
-                sampleSchema(nm, sub)
-                for k, v in pairs(sub) do
-                    if type(v) == "table" then
-                        sampleSchema(nm .. "[" .. tostring(k) .. "]", v)
-                        break
+        local dumped = {}
+        for _, k in ipairs(topKeys) do
+            local kl = string.lower(k)
+            if string.find(kl, "beequip", 1, true) or string.find(kl, "toy", 1, true) or string.find(kl, "equip", 1, true) or string.find(kl, "case", 1, true) or kl == "amulets" or kl == "modifiers" or kl == "nectars" then
+                local sub = cache[k]
+                if type(sub) == "table" and not dumped[k] then
+                    dumped[k] = true
+                    sampleSchema(k, sub)
+                    for sk, sv in pairs(sub) do
+                        if type(sv) == "table" then
+                            sampleSchema(k .. "[" .. tostring(sk) .. "]", sv)
+                            break
+                        end
                     end
                 end
             end
         end
     end
+    pcall(function()
+        local root = Core.GetGuiMenusRoot()
+        if not root then return end
+        for _, m in ipairs(root:GetChildren()) do
+            if string.find(string.lower(m.Name), "beequip", 1, true) then
+                local chNames = {}
+                for _, ch in ipairs(m:GetChildren()) do
+                    table.insert(chNames, ch.Name .. "(" .. ch.ClassName .. ")")
+                    if #chNames >= 20 then break end
+                end
+                table.insert(lines, "GUI " .. m.Name .. ": " .. table.concat(chNames, ", "))
+            end
+        end
+    end)
     return string.sub(table.concat(lines, "\n"), 1, 3800)
 end
 
