@@ -1,8 +1,11 @@
 --[[
-    ผึ้งไทย Beesmas 2026 Pack v1.0
-    แพ็กตัวเสริมเควสคริสต์มาส & เก็บของ Beesmas 2026 (Standalone / ใช้คู่ Atlas v1.3.0 ได้)
-    ระบบเดิน 3 โหมด: Safe (Pathfinding + ปืนใหญ่, ค่าเริ่มต้นปลอดภัย) / WalkSpeed / Tween
-    รองรับ: มือถือ (Delta / Arceus / Codex) & PC · บันทึกการตั้งค่าอัตโนมัติในเครื่อง
+    ผึ้งไทย Beesmas 2026 Pack v2.0
+    อัปเกรดครบทุกฟีเจอร์อัปเดต 2026-12-25:
+      • Anomalies 3 แบบ: 🌻 Sunflower Beams / 🎋 Bamboo Shoots / 🌹 Rosebuds (Brambles)
+      • ของติดกำแพงใหม่: 🧱 Wall Runes (กดเปิด/เปลี่ยนรูปรูน) + 🖼️ Hidden Wall Stickers
+      • 🌸 Blooms & Petals + 🐜 Escaped Ants (Neonberry)
+      • 🎁 Beesmas 2026: 17 NPC Quests + 13 Toys + 13 Gift Boxes + Snowflakes + 6 Dispensers
+      • โหมดวิ่งคู่ Atlas v1.3.0 (Dual Mode) + ระบบเดิน 3 โหมด: Safe / WalkSpeed / Tween
 ]]
 
 -- Cleanup previous instance cleanly
@@ -16,16 +19,15 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PathfindingService = game:GetService("PathfindingService")
 local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 
--- Module tables (keeps top-level locals tiny)
+-- Module tables
 local App = {
-    Version = "1.0",
+    Version = "2.0",
     Running = true,
     PausedByUser = false,
     Status = "พร้อมทำงาน",
@@ -40,6 +42,11 @@ local App = {
         Snowflakes = 0,
         Dispensers = 0,
         TreatsFed = 0,
+        Anomalies = 0,
+        WallRunes = 0,
+        WallStickers = 0,
+        Blooms = 0,
+        EscapedAnts = 0,
         StartTime = os.clock(),
     },
     LastSprinklerField = nil,
@@ -114,6 +121,7 @@ local BEESMAS_NPCS = {
 
 local Cfg = {
     enabled = true,
+    dualWithAtlas = true,
     autoQuests = true,
     autoClaimAccept = true,
     autoFarmTasks = true,
@@ -126,17 +134,32 @@ local Cfg = {
     convertAt = 95,
     pauseWhenConverting = true,
     useGumdrops = true,
-    autoFeedTreats = false,
-    maxTreatsPerQuest = 500,
+    autoFeedTreats = true,
+    maxTreatsPerQuest = 250,
+    -- New 2026-12-25 Update Systems
+    autoSunflower = true,
+    autoBamboo = true,
+    autoRosebud = true,
+    autoWallRunes = true,
+    autoChangeRuneShape = true,
+    autoWallStickers = true,
+    autoBlooms = true,
+    autoBloomsGlobal = false,
+    autoEscapedAnts = true,
+    autoUseRuneShards = false,
+    -- Fields
     bestBlueField = "Pine Tree Forest",
     bestRedField = "Pepper Patch",
     bestWhiteField = "Coconut Field",
+    -- Movement
     moveMode = "Safe", -- "Safe" | "WalkSpeed" | "Tween"
     useCannon = true,
     walkSpeed = 56,
     tweenSpeed = 75,
-    loopDelay = 2,
+    -- Timing & Ranges
+    loopDelay = 1.5,
     toyScanInterval = 25,
+    wallScanInterval = 20,
     questScanInterval = 10,
     snowScanRange = 180,
     toys = {},
@@ -169,6 +192,10 @@ local function loadConfig()
                 end
             end
         end
+    end
+    -- If launched from Dual_Atlas_Beesmas2026 launcher, keep Atlas coordination ON
+    if genv.__BSS_DUAL_MODE == true then
+        Cfg.dualWithAtlas = true
     end
 end
 
@@ -219,13 +246,23 @@ local function hDist(a, b)
     return math.sqrt(dx * dx + dz * dz)
 end
 
+local function getObjPos(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    if obj:IsA("Model") then
+        local p = obj.PrimaryPart or obj:FindFirstChild("Platform") or obj:FindFirstChild("CorePart") or obj:FindFirstChildWhichIsA("BasePart")
+        if p then return p.Position end
+    end
+    local p2 = obj:FindFirstChildWhichIsA("BasePart", true)
+    if p2 then return p2.Position end
+    return nil
+end
+
 local function copyToClipboard(text)
     if setclipboard then
-        local ok = pcall(setclipboard, text)
-        return ok
+        return pcall(setclipboard, text)
     elseif toclipboard then
-        local ok = pcall(toclipboard, text)
-        return ok
+        return pcall(toclipboard, text)
     end
     return false
 end
@@ -271,26 +308,20 @@ function Remotes.getCache()
     return nil
 end
 
-function Remotes.getEventsFolder()
-    return ReplicatedStorage:FindFirstChild("Events")
-end
-
 function Remotes.fire(name, ...)
     local args = { ... }
-    local evFolder = Remotes.getEventsFolder()
+    local evFolder = ReplicatedStorage:FindFirstChild("Events")
     if evFolder then
         local remote = evFolder:FindFirstChild(name)
         if remote then
             if remote:IsA("RemoteEvent") then
-                local ok = pcall(function()
+                return pcall(function()
                     remote:FireServer(table.unpack(args))
                 end)
-                return ok
             elseif remote:IsA("RemoteFunction") then
-                local ok, res = pcall(function()
+                return pcall(function()
                     return remote:InvokeServer(table.unpack(args))
                 end)
-                return ok, res
             end
         end
     end
@@ -298,10 +329,9 @@ function Remotes.fire(name, ...)
         return require(ReplicatedStorage.Events)
     end)
     if okM and evMod and type(evMod.ClientCall) == "function" then
-        local ok, res = pcall(function()
+        return pcall(function()
             return evMod.ClientCall(name, table.unpack(args))
         end)
-        return ok, res
     end
     return false
 end
@@ -321,7 +351,7 @@ function Remotes.buttonText(kind, obj)
 end
 
 function Remotes.buttonEffect(kind, obj)
-    local ok = pcall(function()
+    return pcall(function()
         local act = ReplicatedStorage.Activatables:FindFirstChild(kind)
         if not act then return end
         local mod = require(act)
@@ -329,7 +359,6 @@ function Remotes.buttonEffect(kind, obj)
             mod.ButtonEffect(LocalPlayer, obj)
         end
     end)
-    return ok
 end
 
 function Remotes.getQuestsModule()
@@ -395,9 +424,7 @@ function Move.restoreWalkSpeed()
     local _, hum = getChar()
     if hum and App.OrigWalkSpeed and App.OrigWalkSpeed > 0 then
         if Cfg.moveMode ~= "WalkSpeed" or not App.Running or not Cfg.enabled then
-            pcall(function()
-                hum.WalkSpeed = App.OrigWalkSpeed
-            end)
+            pcall(function() hum.WalkSpeed = App.OrigWalkSpeed end)
         end
     end
 end
@@ -412,12 +439,8 @@ function Move.applyWalkSpeedIfOptIn()
         pcall(function()
             hum.WalkSpeed = math.clamp(tonumber(Cfg.walkSpeed) or 56, 20, 90)
         end)
-    else
-        if App.OrigWalkSpeed and hum.WalkSpeed ~= App.OrigWalkSpeed and Cfg.moveMode ~= "WalkSpeed" then
-            pcall(function()
-                hum.WalkSpeed = App.OrigWalkSpeed
-            end)
-        end
+    elseif App.OrigWalkSpeed and hum.WalkSpeed ~= App.OrigWalkSpeed and Cfg.moveMode ~= "WalkSpeed" then
+        pcall(function() hum.WalkSpeed = App.OrigWalkSpeed end)
     end
 end
 
@@ -447,7 +470,6 @@ function Move.tryCannon(targetPos)
         return false
     end
 
-    -- Walk onto cannon platform
     Move.pathWalk(bestCannon.Pos, 9, 10)
     local _, h2, r2 = getChar()
     if not h2 or not r2 then return false end
@@ -457,7 +479,6 @@ function Move.tryCannon(targetPos)
     if color == "Red" then return false end
     Remotes.fire("ToyEvent", bestCannon.Name)
     task.wait(0.25)
-    -- Double jump to open glider slightly toward target if airborne
     local tEnd = os.clock() + 1.1
     while os.clock() < tEnd and App.Running and Cfg.enabled do
         local _, h3, r3 = getChar()
@@ -508,14 +529,14 @@ function Move.pathWalk(targetPos, stopDist, maxTime)
 
             local lastPos = r.Position
             local stuckT = os.clock()
-            local wpEnd = math.min(deadline, os.clock() + 2.8)
+            local wpEnd = math.min(deadline, os.clock() + 2.6)
             while os.clock() < wpEnd do
                 if not App.Running or not Cfg.enabled or App.PausedByUser then return false end
                 local _, h2, r2 = getChar()
                 if not h2 or not r2 then return false end
                 if dist3(r2.Position, targetPos) <= stopDist then return true end
                 if dist3(r2.Position, wp.Position) <= 5.5 then break end
-                if os.clock() - stuckT > 0.75 then
+                if os.clock() - stuckT > 0.7 then
                     if dist3(r2.Position, lastPos) < 1.5 then
                         h2.Jump = true
                     end
@@ -527,7 +548,6 @@ function Move.pathWalk(targetPos, stopDist, maxTime)
         end
     end
 
-    -- Short direct fallback if close
     local _, hf, rf = getChar()
     if hf and rf and dist3(rf.Position, targetPos) <= stopDist + 28 then
         Move.applyWalkSpeedIfOptIn()
@@ -568,8 +588,7 @@ function Move.tweenTo(targetPos, stopDist)
     tween:Play()
 
     local done = false
-    local conn
-    conn = tween.Completed:Connect(function()
+    local conn = tween.Completed:Connect(function()
         done = true
     end)
 
@@ -582,9 +601,7 @@ function Move.tweenTo(targetPos, stopDist)
         end
         pcall(function()
             local _, _, r2 = getChar()
-            if r2 then
-                r2.AssemblyLinearVelocity = Vector3.zero
-            end
+            if r2 then r2.AssemblyLinearVelocity = Vector3.new(0, 0, 0) end
         end)
         task.wait(0.05)
     end
@@ -592,7 +609,7 @@ function Move.tweenTo(targetPos, stopDist)
     App.ActiveTween = nil
     pcall(function()
         local _, _, r3 = getChar()
-        if r3 then r3.AssemblyLinearVelocity = Vector3.zero end
+        if r3 then r3.AssemblyLinearVelocity = Vector3.new(0, 0, 0) end
     end)
     local _, _, re = getChar()
     if re then
@@ -673,7 +690,7 @@ function Farm.farmInField(fieldName, seconds, useGoo)
     local field = fz and fz:FindFirstChild(fieldName)
     if not field or not field:IsA("BasePart") then return false end
     seconds = seconds or 12
-    setStatus("ฟาร์มเควสที่ " .. fieldName)
+    setStatus("ฟาร์มที่ " .. fieldName)
     if not Move.GoTo(field.Position, 16, false) then return false end
 
     if Cfg.autoSprinkler and App.LastSprinklerField ~= fieldName then
@@ -704,11 +721,425 @@ function Farm.farmInField(fieldName, seconds, useGoo)
 end
 
 -- ============================================================
+-- Anomalies Module (2026-12-25: Sunflower / Bamboo / Rosebuds)
+-- Verified from workspace.Happenings & decompiled Listeners
+-- ============================================================
+local Anomalies = {
+    LastShardTime = 0,
+}
+
+function Anomalies.stepSunflower(folder)
+    local goodIdx = tonumber(folder:GetAttribute("Good")) or 1
+    local goodBeam = folder:FindFirstChild("Beam" .. tostring(goodIdx))
+    if not goodBeam then return false end
+
+    local goodPos = goodBeam:GetAttribute("Pos")
+    if typeof(goodPos) ~= "Vector3" then
+        goodPos = getObjPos(goodBeam)
+    end
+    if not goodPos then return false end
+    local goodRad = tonumber(goodBeam:GetAttribute("Radius")) or 13.5
+
+    -- Check nearby red beams to dodge
+    local dodgeX, dodgeZ = 0, 0
+    local redCount = 0
+    for j = 1, 8 do
+        if j ~= goodIdx then
+            local rb = folder:FindFirstChild("Beam" .. tostring(j))
+            if rb and rb:GetAttribute("On") ~= false then
+                local rPos = rb:GetAttribute("Pos")
+                if typeof(rPos) ~= "Vector3" then
+                    rPos = getObjPos(rb)
+                end
+                if rPos then
+                    local rRad = tonumber(rb:GetAttribute("Radius")) or 13.5
+                    local d = hDist(goodPos, rPos)
+                    if d < (rRad + 6) and d > 0.1 then
+                        local vx = (goodPos.X - rPos.X) / d
+                        local vz = (goodPos.Z - rPos.Z) / d
+                        dodgeX = dodgeX + vx
+                        dodgeZ = dodgeZ + vz
+                        redCount = redCount + 1
+                    end
+                end
+            end
+        end
+    end
+
+    local targetPos = goodPos
+    if redCount > 0 then
+        local mag = math.sqrt(dodgeX * dodgeX + dodgeZ * dodgeZ)
+        if mag > 0.05 then
+            local shift = math.max(2, goodRad - 3.0)
+            targetPos = Vector3.new(
+                goodPos.X + (dodgeX / mag) * shift,
+                goodPos.Y,
+                goodPos.Z + (dodgeZ / mag) * shift
+            )
+        end
+    end
+
+    setStatus("🌻 Sunflower Beams: ยืนลำแสงขาว (หลบแดง)")
+    Move.GoTo(targetPos, 4, true)
+    Remotes.fire("ToolCollect")
+    -- Sweep tokens only strictly inside safe good spotlight
+    local colFolder = workspace:FindFirstChild("Collectibles")
+    if colFolder then
+        for _, obj in ipairs(colFolder:GetChildren()) do
+            if obj:IsA("BasePart") and obj.Transparency < 0.9 then
+                if hDist(obj.Position, goodPos) <= math.max(5, goodRad - 3.0) then
+                    local tooClose = false
+                    for j = 1, 8 do
+                        if j ~= goodIdx then
+                            local rb = folder:FindFirstChild("Beam" .. tostring(j))
+                            if rb and rb:GetAttribute("On") ~= false then
+                                local rPos = rb:GetAttribute("Pos")
+                                if typeof(rPos) ~= "Vector3" then rPos = getObjPos(rb) end
+                                if rPos and hDist(obj.Position, rPos) < ((tonumber(rb:GetAttribute("Radius")) or 12) + 2) then
+                                    tooClose = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if not tooClose then
+                        Move.GoTo(obj.Position, 3, true)
+                        break
+                    end
+                end
+            end
+        end
+    end
+    task.wait(0.25)
+    return true
+end
+
+function Anomalies.stepBamboo(folder)
+    local _, hum, root = getChar()
+    if not hum or not root then return false end
+
+    local translucent = {}
+    local solid = {}
+    local prizeObj = nil
+
+    for _, child in ipairs(folder:GetChildren()) do
+        if child.Name == "BambooMinigameTimer" then
+            prizeObj = child
+        elseif child:GetAttribute("ShootID") ~= nil then
+            local pos = getObjPos(child)
+            if pos then
+                local meter = tonumber(child:GetAttribute("Meter")) or 0
+                local need = tonumber(child:GetAttribute("Need")) or 1
+                local isSolid = child:GetAttribute("Solid") == true
+                local szY = 4
+                if child:IsA("BasePart") then szY = child.Size.Y end
+                local entry = {
+                    Obj = child,
+                    ID = child:GetAttribute("ShootID"),
+                    Pos = pos,
+                    TopPos = Vector3.new(pos.X, pos.Y + (szY * 0.5) + 2.5, pos.Z),
+                    Meter = meter,
+                    Need = need,
+                    Solid = isSolid,
+                    Dist = hDist(root.Position, pos),
+                }
+                if not isSolid and meter < need then
+                    table.insert(translucent, entry)
+                elseif isSolid then
+                    table.insert(solid, entry)
+                end
+            end
+        end
+    end
+
+    if #translucent > 0 then
+        table.sort(translucent, function(a, b) return a.Dist < b.Dist end)
+        local pick = translucent[1]
+        setStatus("🎋 Bamboo Shoots: ปลูกไผ่ (" .. tostring(math.floor(pick.Meter)) .. "/" .. tostring(math.floor(pick.Need)) .. ")")
+        Move.GoTo(pick.Pos, 8, false)
+        Remotes.fire("ToolCollect")
+        task.wait(0.35)
+        return true
+    end
+
+    if #solid > 0 then
+        -- Sort ascending by height to climb parkour stalks cleanly
+        table.sort(solid, function(a, b) return a.TopPos.Y < b.TopPos.Y end)
+        setStatus("🎋 Bamboo Shoots: ปีนปล้องไผ่เก็บของรางวัล")
+        for _, st in ipairs(solid) do
+            if not App.Running or not Cfg.enabled or App.PausedByUser then break end
+            if not folder.Parent then break end
+            Move.GoTo(st.TopPos, 5, true)
+            local _, hNow = getChar()
+            if hNow then hNow.Jump = true end
+            Remotes.fire("BambooMinigameEvent", "Land", st.ID)
+            task.wait(0.25)
+        end
+        if prizeObj then
+            local pPos = getObjPos(prizeObj)
+            if pPos then
+                Move.GoTo(pPos, 5, true)
+            end
+        end
+        local highest = solid[#solid]
+        Farm.sweepTokens(highest.TopPos, 20, 2.5)
+        return true
+    end
+
+    return false
+end
+
+function Anomalies.stepRosebud(folder)
+    local _, _, root = getChar()
+    if not root then return false end
+    local roseObj = folder:FindFirstChild("Rose")
+    local rosePos = getObjPos(roseObj)
+
+    local targets = {}
+    for _, child in ipairs(folder:GetChildren()) do
+        if child:GetAttribute("BrambleID") ~= nil then
+            local meter = tonumber(child:GetAttribute("Meter")) or 0
+            local need = tonumber(child:GetAttribute("Need")) or 1
+            if meter < need then
+                local pos = getObjPos(child)
+                if pos then
+                    local tenacious = child:GetAttribute("Tenacious") == true
+                    local dRose = rosePos and hDist(pos, rosePos) or 999
+                    table.insert(targets, {
+                        Obj = child,
+                        Pos = pos,
+                        Tenacious = tenacious,
+                        DistRose = dRose,
+                        DistPlayer = hDist(root.Position, pos),
+                    })
+                end
+            end
+        end
+    end
+
+    if #targets == 0 then
+        if rosePos then
+            setStatus("🌹 Rosebud: กวาดรางวัลกลางดอกกุหลาบ")
+            Move.GoTo(rosePos, 8, false)
+            Farm.sweepTokens(rosePos, 24, 3)
+            return true
+        end
+        return false
+    end
+
+    table.sort(targets, function(a, b)
+        if a.Tenacious ~= b.Tenacious then
+            return a.Tenacious
+        end
+        return a.DistRose < b.DistRose
+    end)
+
+    local pick = targets[1]
+    -- Stand ~7.5 studs away so Bramble contact doesn't damage player
+    local dx = root.Position.X - pick.Pos.X
+    local dz = root.Position.Z - pick.Pos.Z
+    local d = math.sqrt(dx * dx + dz * dz)
+    if d < 0.2 then dx = 1; dz = 0; d = 1 end
+    local safeRing = Vector3.new(pick.Pos.X + (dx / d) * 7.5, pick.Pos.Y, pick.Pos.Z + (dz / d) * 7.5)
+
+    setStatus(pick.Tenacious and "🌹 Rosebud: เคลียร์ Tenacious Bramble!" or "🌹 Rosebud: เคลียร์ Bramble ใกล้ดอกกุหลาบ")
+    Move.GoTo(safeRing, 4, true)
+    Remotes.fire("ToolCollect")
+    task.wait(0.35)
+    return true
+end
+
+function Anomalies.step()
+    local happ = workspace:FindFirstChild("Happenings")
+    if happ then
+        local sun = happ:FindFirstChild("SunflowerBeamsAnomaly")
+        if sun and Cfg.autoSunflower then
+            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            return Anomalies.stepSunflower(sun)
+        end
+        local bam = happ:FindFirstChild("BambooMinigame")
+        if bam and Cfg.autoBamboo then
+            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            return Anomalies.stepBamboo(bam)
+        end
+        local bra = happ:FindFirstChild("BrambleAnomaly")
+        if bra and Cfg.autoRosebud then
+            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            return Anomalies.stepRosebud(bra)
+        end
+    end
+
+    -- Optional: use Rune Shards when in Sunflower/Bamboo/Rose field and no anomaly active
+    if Cfg.autoUseRuneShards and (os.clock() - Anomalies.LastShardTime > 60) then
+        local data = Remotes.getCache()
+        local shards = (data and data.Eggs and data.Eggs.RuneShards) or 0
+        if shards > 0 then
+            local fz = workspace:FindFirstChild("FlowerZones")
+            local targetField = fz and fz:FindFirstChild("Sunflower Field")
+            local _, _, root = getChar()
+            if targetField and root then
+                Anomalies.LastShardTime = os.clock()
+                setStatus("✨ กดใช้ Rune Shards ที่ Sunflower Field")
+                Move.GoTo(targetField.Position, 16, false)
+                Remotes.fire("PlayerActivesCommand", { Name = "RuneShards" })
+                task.wait(0.8)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- ============================================================
+-- WallLoot Module (Wall Runes + Wall Stickers + Blooms + Ants)
+-- ============================================================
+local WallLoot = {
+    LastScan = 0,
+}
+
+function WallLoot.checkWallRunes()
+    if not Cfg.autoWallRunes then return 0 end
+    local count = 0
+    local folders = { workspace:FindFirstChild("PlayerRunes"), workspace:FindFirstChild("Runes") }
+    for _, folder in ipairs(folders) do
+        if folder then
+            for _, rune in ipairs(folder:GetChildren()) do
+                if not App.Running or not Cfg.enabled or App.PausedByUser then break end
+                local txt, col = Remotes.buttonText("Runes", rune)
+                if type(txt) == "string" and #txt > 0 and col ~= "Red" then
+                    local isChange = string.find(string.lower(txt), "change", 1, true) ~= nil
+                    if (not isChange) or Cfg.autoChangeRuneShape then
+                        local pos = getObjPos(rune)
+                        if pos then
+                            setStatus(isChange and "🔄 เปลี่ยนรูปรูนติดกำแพง..." or "🧱 กำลังกดเปิดรูนติดกำแพง...")
+                            if Move.GoTo(pos, 11, false) then
+                                Remotes.buttonEffect("Runes", rune)
+                                count = count + 1
+                                App.Stats.WallRunes = App.Stats.WallRunes + 1
+                                task.wait(0.6)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return count
+end
+
+function WallLoot.collectWallStickers()
+    if not Cfg.autoWallStickers then return 0 end
+    local folder = workspace:FindFirstChild("HiddenStickers")
+    if not folder then return 0 end
+    local count = 0
+    for _, part in ipairs(folder:GetChildren()) do
+        if not App.Running or not Cfg.enabled or App.PausedByUser then break end
+        if part:IsA("BasePart") then
+            local cd = part:FindFirstChildOfClass("ClickDetector")
+            local dec = part:FindFirstChildOfClass("Decal")
+            local visible = (not dec) or (dec.Transparency < 0.95)
+            local clickable = cd and cd.MaxActivationDistance > 0
+            if visible and clickable then
+                setStatus("🖼️ เก็บสติกเกอร์ติดกำแพง...")
+                if Move.GoTo(part.Position, 34, false) then
+                    if fireclickdetector then
+                        local ok = pcall(fireclickdetector, cd)
+                        if ok then
+                            count = count + 1
+                            App.Stats.WallStickers = App.Stats.WallStickers + 1
+                        end
+                    else
+                        -- Remote fallback via HiddenStickerEvent is ID-mapped internally
+                        task.wait(0.1)
+                    end
+                    task.wait(0.3)
+                end
+            end
+        end
+    end
+    return count
+end
+
+function WallLoot.farmBlooms(forceGlobal)
+    if not Cfg.autoBlooms and not forceGlobal then return false end
+    local plants = workspace:FindFirstChild("PoppablePlants")
+    local _, _, root = getChar()
+    if not root then return false end
+
+    local bestBloom, bestDist = nil, forceGlobal and 9999 or (Cfg.autoBloomsGlobal and 9999 or 130)
+    if plants then
+        for _, b in ipairs(plants:GetChildren()) do
+            local pos = getObjPos(b)
+            if pos then
+                local d = hDist(root.Position, pos)
+                if d < bestDist then
+                    bestDist = d
+                    bestBloom = pos
+                end
+            end
+        end
+    end
+
+    local did = false
+    if bestBloom then
+        setStatus("🌸 ฟาร์ม Bloom & เก็บกลีบดอก...")
+        if Move.GoTo(bestBloom, 6, true) then
+            App.Stats.Blooms = App.Stats.Blooms + 1
+            Farm.sweepTokens(bestBloom, 24, 3.5)
+            did = true
+        end
+    end
+
+    -- Chase nearby falling Petals in workspace.Particles
+    local parts = workspace:FindFirstChild("Particles")
+    if parts then
+        local caught = 0
+        for _, obj in ipairs(parts:GetChildren()) do
+            if caught >= 4 then break end
+            if string.find(string.lower(obj.Name), "petal", 1, true) then
+                local pPos = getObjPos(obj)
+                if pPos and hDist(root.Position, pPos) <= 75 then
+                    setStatus("🌸 วิ่งรับกลีบ Bloom Petal...")
+                    Move.GoTo(pPos, 4, true)
+                    caught = caught + 1
+                    did = true
+                end
+            end
+        end
+    end
+    return did
+end
+
+function WallLoot.huntEscapedAnts()
+    if not Cfg.autoEscapedAnts then return false end
+    local mons = workspace:FindFirstChild("Monsters")
+    if not mons then return false end
+    for _, m in ipairs(mons:GetChildren()) do
+        if string.find(m.Name, "Escaped", 1, true) then
+            local pos = getObjPos(m)
+            if pos then
+                setStatus("🐜 ตี Escaped Ants เก็บ Neonberry!")
+                if Move.GoTo(pos, 10, false) then
+                    App.Stats.EscapedAnts = App.Stats.EscapedAnts + 1
+                    Farm.sweepTokens(pos, 24, 5)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function WallLoot.sweepAllWall()
+    local r = WallLoot.checkWallRunes()
+    local s = WallLoot.collectWallStickers()
+    return r, s
+end
+
+-- ============================================================
 -- Beesmas Module (Toys, 13 Gift Boxes, Snowflakes, Dispensers)
 -- ============================================================
-local Beesmas = {
-    LastToyScan = 0,
-}
+local Beesmas = {}
 
 function Beesmas.isToyReady(toyName, toyObj, data)
     if not toyObj then return false end
@@ -733,13 +1164,8 @@ function Beesmas.isToyReady(toyName, toyObj, data)
         end
     end
     local txt, col = Remotes.buttonText("Toys", toyObj)
-    if txt and col ~= "Red" then
-        return true
-    end
-    if txt == nil then
-        -- Fallback when activatable module isn't readable: rely on ToyTimes above
-        return data ~= nil
-    end
+    if txt and col ~= "Red" then return true end
+    if txt == nil then return data ~= nil end
     return false
 end
 
@@ -757,28 +1183,18 @@ function Beesmas.collectSnowflakes(maxCount)
     end
 
     for _, folder in ipairs(sources) do
-        local children = folder:GetChildren()
-        for _, obj in ipairs(children) do
+        for _, obj in ipairs(folder:GetChildren()) do
             if count >= maxCount or not App.Running or not Cfg.enabled or App.PausedByUser then
                 break
             end
-            local part = nil
-            if obj:IsA("BasePart") then
-                part = obj
-            elseif obj:IsA("Model") then
-                part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
-            end
-            if part then
-                local _, _, root = getChar()
-                if root and dist3(root.Position, part.Position) <= (tonumber(Cfg.snowScanRange) or 180) then
-                    setStatus("กำลังเก็บ Snowflake...")
-                    local target = Vector3.new(part.Position.X, math.max(part.Position.Y - 2, part.Position.Y), part.Position.Z)
-                    local ok = Move.GoTo(target, 6, true)
-                    if ok then
-                        count = count + 1
-                        App.Stats.Snowflakes = App.Stats.Snowflakes + 1
-                        task.wait(0.25)
-                    end
+            local pos = getObjPos(obj)
+            local _, _, root = getChar()
+            if pos and root and dist3(root.Position, pos) <= (tonumber(Cfg.snowScanRange) or 180) then
+                setStatus("❄️ กำลังเก็บ Snowflake...")
+                if Move.GoTo(pos, 6, true) then
+                    count = count + 1
+                    App.Stats.Snowflakes = App.Stats.Snowflakes + 1
+                    task.wait(0.2)
                 end
             end
         end
@@ -787,19 +1203,19 @@ function Beesmas.collectSnowflakes(maxCount)
 end
 
 function Beesmas.useToyAndLoot(toyName, toyObj, lootSec, isSnow)
-    local plat = toyObj:FindFirstChild("Platform") or toyObj:FindFirstChildWhichIsA("BasePart")
-    if not plat or not plat:IsA("BasePart") then return false end
-    setStatus("กำลังไปเก็บ: " .. toyName)
-    if not Move.GoTo(plat.Position, 8, false) then return false end
+    local pos = getObjPos(toyObj)
+    if not pos then return false end
+    setStatus("🎁 กำลังไปเก็บ: " .. toyName)
+    if not Move.GoTo(pos, 8, false) then return false end
     Remotes.fire("ToyEvent", toyName)
     task.wait(0.3)
     Remotes.buttonEffect("Toys", toyObj)
     task.wait(0.5)
     if isSnow then
         Beesmas.collectSnowflakes(10)
-        Farm.sweepTokens(plat.Position, 30, math.min(6, lootSec or 6))
+        Farm.sweepTokens(pos, 30, math.min(6, lootSec or 6))
     elseif (lootSec or 0) > 0 then
-        Farm.sweepTokens(plat.Position, 26, lootSec)
+        Farm.sweepTokens(pos, 26, lootSec)
     end
     return true
 end
@@ -871,10 +1287,9 @@ function Beesmas.collectDispensers()
 end
 
 -- ============================================================
--- Quests Module (Accept, Claim, Track, Auto-Run Beesmas 2026)
+-- Quests Module (17 NPCs + Upgraded Auto Tasks)
 -- ============================================================
 local Quests = {
-    LastScan = 0,
     ManualTypes = {
         ["Discover Hive Combos"] = "จัด Hive Combos",
         ["Give Presents"] = "มอบกล่อง Present",
@@ -927,17 +1342,15 @@ function Quests.findNpcModel(npcName, qName)
             if m then return m end
         end
     end
-    if npcName then
-        return folder:FindFirstChild(npcName)
-    end
+    if npcName then return folder:FindFirstChild(npcName) end
     return nil
 end
 
 function Quests.talkToNpc(npcModel)
     if not npcModel then return false end
-    local plat = npcModel:FindFirstChild("Platform") or npcModel:FindFirstChildWhichIsA("BasePart")
-    if not plat or not plat:IsA("BasePart") then return false end
-    if Move.GoTo(plat.Position, 9, false) then
+    local pos = getObjPos(npcModel)
+    if not pos then return false end
+    if Move.GoTo(pos, 9, false) then
         Remotes.buttonEffect("NPCs", npcModel)
         task.wait(0.4)
         return true
@@ -959,23 +1372,18 @@ function Quests.getAllBeesmasQuestDefs(qMod)
             end
         end
     end
-    -- Also probe explicit known quest names
     if qMod and type(qMod.Get) == "function" then
         for _, n in ipairs(BEESMAS_NPCS) do
             if n.Quest and not seen[n.Quest] then
                 local ok, qDef = pcall(function() return qMod:Get(n.Quest) end)
-                if ok and type(qDef) == "table" then
-                    out[n.Quest] = qDef
-                end
+                if ok and type(qDef) == "table" then out[n.Quest] = qDef end
             end
         end
         for idx = 1, 20 do
             local qn = "BeeBear26_" .. tostring(idx)
             if not seen[qn] then
                 local ok, qDef = pcall(function() return qMod:Get(qn) end)
-                if ok and type(qDef) == "table" then
-                    out[qn] = qDef
-                end
+                if ok and type(qDef) == "table" then out[qn] = qDef end
             end
         end
     end
@@ -988,7 +1396,7 @@ function Quests.feedTreats(needed)
     if not data or not data.Eggs or not data.Honeycomb then return false end
     local avail = data.Eggs.Treat or 0
     if avail <= 0 then return false end
-    local cap = math.min(needed, tonumber(Cfg.maxTreatsPerQuest) or 500, avail)
+    local cap = math.min(needed, tonumber(Cfg.maxTreatsPerQuest) or 250, avail)
     if cap <= 0 then return false end
     local targetCell = nil
     for colKey, colTbl in pairs(data.Honeycomb) do
@@ -1007,7 +1415,7 @@ function Quests.feedTreats(needed)
         if targetCell then break end
     end
     if not targetCell then return false end
-    setStatus("ป้อน Treat " .. tostring(cap) .. " อันให้ผึ้ง...")
+    setStatus("🍖 ป้อน Treat " .. tostring(cap) .. " อันให้ผึ้ง...")
     local ok = Remotes.fire("ConstructHiveCellFromEgg", targetCell.c, targetCell.r, "Treat", cap, false)
     if ok then
         App.Stats.TreatsFed = App.Stats.TreatsFed + cap
@@ -1022,16 +1430,12 @@ function Quests.ClaimAndAcceptAll()
 
     local defs = Quests.getAllBeesmasQuestDefs(qMod)
     local claimed, accepted = 0, 0
-    local activeSet = {}
-    local completedSet = {}
+    local activeSet, completedSet = {}, {}
 
     if type(data.Quests.Completed) == "table" then
-        for _, qn in ipairs(data.Quests.Completed) do
-            completedSet[qn] = true
-        end
+        for _, qn in ipairs(data.Quests.Completed) do completedSet[qn] = true end
     end
 
-    -- 1. Check active Beesmas quests for completion
     if type(data.Quests.Active) == "table" then
         for _, aq in ipairs(data.Quests.Active) do
             local qName = aq.Name
@@ -1048,7 +1452,7 @@ function Quests.ClaimAndAcceptAll()
                     if okC and res == true then canDone = true end
                 end
                 if canDone then
-                    setStatus("กำลังส่งเควส: " .. tostring(qDef.DisplayName or qName))
+                    setStatus("ส่งเควส: " .. tostring(qDef.DisplayName or qName))
                     Remotes.fire("CompleteQuest", qName)
                     task.wait(0.35)
                     local npcM = Quests.findNpcModel(qDef.NPC, qName)
@@ -1063,7 +1467,6 @@ function Quests.ClaimAndAcceptAll()
         end
     end
 
-    -- 2. Accept any available Beesmas quests not yet active or completed
     for qName, qDef in pairs(defs) do
         if not App.Running or not Cfg.enabled then break end
         if not activeSet[qName] and not completedSet[qName] and Quests.isNpcEnabled(qDef.NPC, qName) then
@@ -1073,7 +1476,7 @@ function Quests.ClaimAndAcceptAll()
                 if okR then okReq = (resR == true) else okReq = false end
             end
             if okReq then
-                setStatus("กำลังรับเควสใหม่: " .. tostring(qDef.DisplayName or qName))
+                setStatus("รับเควสใหม่: " .. tostring(qDef.DisplayName or qName))
                 local okG = Remotes.fire("GiveQuest", qName)
                 task.wait(0.3)
                 if not okG then
@@ -1132,18 +1535,20 @@ function Quests.scanProgress()
                             local field = nil
                             local detail = tType
                             if tType == "Collect Pollen" or tType == "Collect Goo" then
-                                if ti.Zone then
-                                    field = ti.Zone
-                                elseif ti.Color == "Blue" then
-                                    field = Cfg.bestBlueField
-                                elseif ti.Color == "Red" then
-                                    field = Cfg.bestRedField
-                                elseif ti.Color == "White" then
-                                    field = Cfg.bestWhiteField
-                                else
-                                    field = Cfg.bestBlueField
-                                end
+                                if ti.Zone then field = ti.Zone
+                                elseif ti.Color == "Blue" then field = Cfg.bestBlueField
+                                elseif ti.Color == "Red" then field = Cfg.bestRedField
+                                elseif ti.Color == "White" then field = Cfg.bestWhiteField
+                                else field = Cfg.bestBlueField end
                                 detail = tType .. " @ " .. tostring(field)
+                            elseif tType == "Make Honey" then
+                                field = Cfg.bestBlueField
+                                detail = "ผลิต Honey @ " .. field
+                            elseif tType == "Collect Tokens" then
+                                field = ti.Zone or Cfg.bestBlueField
+                                detail = "เก็บโทเคน " .. tostring(ti.Tag or "")
+                            elseif tType == "Have Total" and type(ti.Tag) == "table" and ti.Tag[1] == "Petals" then
+                                detail = "เก็บ Bloom Petals"
                             elseif tType == "Defeat Monsters" and ti.MonsterType then
                                 field = Quests.MonsterFields[ti.MonsterType]
                                 detail = "ตี " .. tostring(ti.MonsterType)
@@ -1172,7 +1577,7 @@ function Quests.scanProgress()
     end
 
     if #App.QuestEntries == 0 then
-        App.ActiveQuestText = "ไม่มีเควส Beesmas ที่ค้างอยู่"
+        App.ActiveQuestText = "ไม่มีเควส Beesmas ค้าง"
     else
         App.ActiveQuestText = string.format("ค้าง %d ข้อ (ทำมือ %d ข้อ)", #App.QuestEntries, #App.ManualEntries)
     end
@@ -1187,17 +1592,19 @@ function Quests.stepTask(entry)
         return Farm.farmInField(entry.Field, 14, false)
     elseif tType == "Collect Goo" and entry.Field then
         return Farm.farmInField(entry.Field, 14, true)
+    elseif tType == "Make Honey" then
+        Farm.farmInField(Cfg.bestBlueField, 14, false)
+        return Farm.convertIfFull()
+    elseif tType == "Collect Tokens" and entry.Field then
+        return Farm.farmInField(entry.Field, 12, false)
+    elseif tType == "Have Total" and type(ti.Tag) == "table" and ti.Tag[1] == "Petals" then
+        return WallLoot.farmBlooms(true)
     elseif tType == "Defeat Monsters" and entry.Field then
-        setStatus("ไปตีมอนเควสที่ " .. entry.Field)
         return Farm.farmInField(entry.Field, 10, false)
     elseif tType == "Collect Items" and ti.Item == "Snowflake" then
         return Beesmas.collectSnowflakes(10) > 0
-    elseif tType == "Feed Treats" then
-        local amt = tonumber(ti.Amount) or 100
-        return Quests.feedTreats(amt)
-    elseif tType == "Use Items" and ti.Item == "Treat" then
-        local amt = tonumber(ti.Amount) or 100
-        return Quests.feedTreats(amt)
+    elseif tType == "Feed Treats" or (tType == "Use Items" and ti.Item == "Treat") then
+        return Quests.feedTreats(tonumber(ti.Amount) or 100)
     end
     return false
 end
@@ -1205,24 +1612,24 @@ end
 function Quests.buildReport()
     local lines = {
         "=== รายงาน Beesmas 2026 Pack v" .. App.Version .. " ===",
-        "โหมดการเดิน: " .. Cfg.moveMode .. " | ปืนใหญ่: " .. tostring(Cfg.useCannon),
-        string.format("ส่งเควส: %d | รับเควส: %d | Toys: %d | Gifts: %d | Snowflakes: %d",
+        "โหมดเดิน: " .. Cfg.moveMode .. " | Dual Atlas: " .. tostring(Cfg.dualWithAtlas),
+        string.format("เควส(ส่ง/รับ): %d/%d | Toys: %d | Gifts: %d | Snow: %d",
             App.Stats.QuestsClaimed, App.Stats.QuestsAccepted, App.Stats.ToysCollected, App.Stats.GiftsOpened, App.Stats.Snowflakes),
+        string.format("Anomalies: %d | Runes: %d | WallStickers: %d | Blooms: %d | EscAnts: %d",
+            App.Stats.Anomalies, App.Stats.WallRunes, App.Stats.WallStickers, App.Stats.Blooms, App.Stats.EscapedAnts),
         "",
-        "--- รายการเควส Beesmas ที่เหลือ ---",
+        "--- รายการเควส Beesmas ---",
     }
     if #App.QuestEntries == 0 then
-        table.insert(lines, "(ไม่มีเควสค้าง / ลองกดรับเควสใหม่)")
+        table.insert(lines, "(ไม่มีเควสค้าง)")
     else
-        for _, l in ipairs(App.QuestEntries) do
-            table.insert(lines, l)
-        end
+        for _, l in ipairs(App.QuestEntries) do table.insert(lines, l) end
     end
     return table.concat(lines, "\n")
 end
 
 -- ============================================================
--- UI Module (Atlas v1.0 Dark Theme, Full Thai, 5 Tabs)
+-- UI Module (Atlas v1.0 Dark Theme, Full Thai, 6 Tabs)
 -- ============================================================
 local UI = {}
 local C = {
@@ -1272,15 +1679,13 @@ local function makeButton(parent, txt, bgCol, onClick)
     b.Size = UDim2.new(1, 0, 0, 30)
     b.BackgroundColor3 = bgCol or C.Accent
     b.TextColor3 = C.Text
-    b.TextSize = 12
+    b.TextSize = 11
     b.Font = Enum.Font.GothamBold
     b.Text = txt
     b.AutoButtonColor = true
     b.Parent = parent
     makeCorner(b, 6)
-    b.MouseButton1Click:Connect(function()
-        pcall(onClick)
-    end)
+    b.MouseButton1Click:Connect(function() pcall(onClick) end)
     return b
 end
 
@@ -1443,13 +1848,13 @@ function UI.build()
 
     -- Draggable pill toggle
     local pill = Instance.new("TextButton")
-    pill.Size = UDim2.new(0, 118, 0, 32)
+    pill.Size = UDim2.new(0, 126, 0, 32)
     pill.Position = UDim2.new(0, 14, 0, 120)
     pill.BackgroundColor3 = C.Header
     pill.TextColor3 = C.Text
     pill.TextSize = 11
     pill.Font = Enum.Font.GothamBold
-    pill.Text = "🎄 Beesmas 26"
+    pill.Text = "🎄 Beesmas 26 v2"
     pill.Parent = sg
     makeCorner(pill, 16)
     makeStroke(pill, C.Accent)
@@ -1457,8 +1862,8 @@ function UI.build()
 
     -- Main window
     local win = Instance.new("Frame")
-    win.Size = UDim2.new(0, 355, 0, 380)
-    win.Position = UDim2.new(0.5, -177, 0.5, -190)
+    win.Size = UDim2.new(0, 368, 0, 400)
+    win.Position = UDim2.new(0.5, -184, 0.5, -200)
     win.BackgroundColor3 = C.Bg
     win.ClipsDescendants = true
     win.Parent = sg
@@ -1493,14 +1898,10 @@ function UI.build()
     hideBtn.Parent = header
     makeCorner(hideBtn, 6)
 
-    pill.MouseButton1Click:Connect(function()
-        win.Visible = not win.Visible
-    end)
-    hideBtn.MouseButton1Click:Connect(function()
-        win.Visible = false
-    end)
+    pill.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
+    hideBtn.MouseButton1Click:Connect(function() win.Visible = false end)
 
-    -- Tab bar
+    -- 6-Tab bar
     local tabBar = Instance.new("Frame")
     tabBar.Size = UDim2.new(1, 0, 0, 30)
     tabBar.Position = UDim2.new(0, 0, 0, 36)
@@ -1522,18 +1923,16 @@ function UI.build()
 
     local tabDefs = {
         { Key = "home", Label = "หน้าหลัก" },
+        { Key = "new26", Label = "ระบบใหม่" },
         { Key = "quests", Label = "เควส" },
         { Key = "loot", Label = "เก็บของ" },
         { Key = "move", Label = "การเดิน" },
         { Key = "cfg", Label = "ตั้งค่า" },
     }
-    local pages = {}
-    local tabBtns = {}
+    local pages, tabBtns = {}, {}
 
     local function selectTab(k)
-        for key, pg in pairs(pages) do
-            pg.Visible = (key == k)
-        end
+        for key, pg in pairs(pages) do pg.Visible = (key == k) end
         for key, bt in pairs(tabBtns) do
             bt.BackgroundColor3 = (key == k) and C.Accent or Color3.fromRGB(40, 44, 52)
         end
@@ -1541,37 +1940,45 @@ function UI.build()
 
     for _, td in ipairs(tabDefs) do
         local bt = Instance.new("TextButton")
-        bt.Size = UDim2.new(0.19, 0, 0, 24)
+        bt.Size = UDim2.new(0.16, 0, 0, 24)
         bt.Text = td.Label
         bt.TextColor3 = C.Text
-        bt.TextSize = 10
+        bt.TextSize = 9
         bt.Font = Enum.Font.GothamBold
         bt.Parent = tabBar
         makeCorner(bt, 5)
         tabBtns[td.Key] = bt
         pages[td.Key] = makeScrollPage(body)
-        bt.MouseButton1Click:Connect(function()
-            selectTab(td.Key)
-        end)
+        bt.MouseButton1Click:Connect(function() selectTab(td.Key) end)
     end
 
     -- TAB 1: หน้าหลัก
     local pHome = pages.home
     App.UI.StatusLabel = makeLabel(pHome, "สถานะ: " .. App.Status, 12, C.Green, true)
     App.UI.ModeLabel = makeLabel(pHome, "โหมดเดิน: " .. Cfg.moveMode, 11, C.Amber, true)
-    App.UI.StatsLabel = makeLabel(pHome, "ส่งเควส: 0 | รับเควส: 0 | Toys: 0 | Gifts: 0 | Snow: 0", 11, C.Muted, false)
+    App.UI.StatsLabel = makeLabel(pHome, "เควส: 0/0 | Toys: 0 | Gifts: 0 | Snow: 0", 10, C.Muted, false)
+    App.UI.NewStatsLabel = makeLabel(pHome, "Anomaly: 0 | รูนกำแพง: 0 | สติกเกอร์: 0 | Bloom: 0", 10, C.Muted, false)
 
     makeToggle(pHome, "เปิดทำงานอัตโนมัติ (Master)", function() return Cfg.enabled end, function(v)
         Cfg.enabled = v
         if not v then
             Move.cancelActive()
             Move.restoreWalkSpeed()
-            setStatus("หยุดทำงานชั่วคราว")
+            setStatus("หยุดชั่วคราว")
         else
             setStatus("เปิดทำงานแล้ว")
         end
     end)
 
+    makeToggle(pHome, "โหมดคู่ Atlas v1.3.0 (ไม่แย่งฟาร์มหลัก)", function() return Cfg.dualWithAtlas end, function(v) Cfg.dualWithAtlas = v end)
+
+    makeButton(pHome, "🧱 กวาดสติกเกอร์ + กดรูนติดกำแพงทันที", Color3.fromRGB(14, 165, 233), function()
+        task.spawn(function()
+            local r, s = WallLoot.sweepAllWall()
+            setStatus(string.format("กดรูน %d | สติกเกอร์กำแพง %d", r, s))
+            UI.refreshHome()
+        end)
+    end)
     makeButton(pHome, "🎁 รับ + ส่งเควส Beesmas ทันที", C.Accent, function()
         task.spawn(function()
             local c, a = Quests.ClaimAndAcceptAll()
@@ -1595,44 +2002,73 @@ function UI.build()
             UI.refreshHome()
         end)
     end)
-    makeButton(pHome, "📋 คัดลอกรายงานเควส Beesmas", Color3.fromRGB(59, 68, 84), function()
+    makeButton(pHome, "📋 คัดลอกรายงานทั้งหมด", Color3.fromRGB(59, 68, 84), function()
         Quests.scanProgress()
         local ok = copyToClipboard(Quests.buildReport())
-        setStatus(ok and "คัดลอกรายงานเควสเรียบร้อย!" or "อุปกรณ์ไม่รองรับ clipboard")
+        setStatus(ok and "คัดลอกรายงานเรียบร้อย!" or "อุปกรณ์ไม่รองรับ clipboard")
     end)
     makeButton(pHome, "⛔ ปิดสคริปต์ทั้งหมด", C.Red, function()
-        if genv.__BSS_BEESMAS2026_CLEANUP then
-            genv.__BSS_BEESMAS2026_CLEANUP()
-        end
+        if genv.__BSS_BEESMAS2026_CLEANUP then genv.__BSS_BEESMAS2026_CLEANUP() end
     end)
 
-    -- TAB 2: เควส
+    -- TAB 2: ระบบใหม่ (2026-12-25)
+    local pN = pages.new26
+    makeLabel(pN, "Anomalies (อัปเดต 2026-12-25 — ให้ความสำคัญสูงสุด):", 11, C.Amber, true)
+    makeToggle(pN, "🌻 Auto ทานตะวัน (Sunflower Beams)", function() return Cfg.autoSunflower end, function(v) Cfg.autoSunflower = v end)
+    makeToggle(pN, "🎋 Auto ไผ่ (Bamboo Shoots + ปีนรางวัล)", function() return Cfg.autoBamboo end, function(v) Cfg.autoBamboo = v end)
+    makeToggle(pN, "🌹 Auto กุหลาบ (Rosebuds / Brambles)", function() return Cfg.autoRosebud end, function(v) Cfg.autoRosebud = v end)
+
+    makeLabel(pN, "ของติดกำแพง & ฟีเจอร์ใหม่ทั้งหมด:", 11, C.Amber, true)
+    makeToggle(pN, "🧱 Auto กดรูนติดกำแพง (Wall Runes)", function() return Cfg.autoWallRunes end, function(v) Cfg.autoWallRunes = v end)
+    makeToggle(pN, "🔄 เปลี่ยนรูปรูนเมื่อเงียบ (Change Shape)", function() return Cfg.autoChangeRuneShape end, function(v) Cfg.autoChangeRuneShape = v end)
+    makeToggle(pN, "🖼️ Auto เก็บสติกเกอร์ติดกำแพง (Wall Stickers)", function() return Cfg.autoWallStickers end, function(v) Cfg.autoWallStickers = v end)
+    makeToggle(pN, "🌸 Auto ฟาร์ม Bloom & รับกลีบ Petal", function() return Cfg.autoBlooms end, function(v) Cfg.autoBlooms = v end)
+    makeToggle(pN, "🌍 เดินข้ามสนามไปหา Bloom ทุกที่", function() return Cfg.autoBloomsGlobal end, function(v) Cfg.autoBloomsGlobal = v end)
+    makeToggle(pN, "🐜 Auto ตี Escaped Ants (Neonberry)", function() return Cfg.autoEscapedAnts end, function(v) Cfg.autoEscapedAnts = v end)
+    makeToggle(pN, "✨ กดใช้ Rune Shards อัตโนมัติ (ใช้ของ)", function() return Cfg.autoUseRuneShards end, function(v) Cfg.autoUseRuneShards = v end)
+
+    makeButton(pN, "🧱 กวาดสติกเกอร์ + รูนกำแพงทันที", C.Accent, function()
+        task.spawn(function()
+            local r, s = WallLoot.sweepAllWall()
+            setStatus(string.format("รูน %d | สติกเกอร์ %d", r, s))
+            UI.refreshHome()
+        end)
+    end)
+    makeButton(pN, "🌸 ฟาร์ม Bloom รอบตัวทันที", C.Green, function()
+        task.spawn(function()
+            local ok = WallLoot.farmBlooms(true)
+            setStatus(ok and "ฟาร์ม Bloom เสร็จ!" or "ไม่พบ Bloom ในแผนที่ตอนนี้")
+            UI.refreshHome()
+        end)
+    end)
+
+    -- TAB 3: เควส
     local pQ = pages.quests
     makeToggle(pQ, "ทำเควส Beesmas อัตโนมัติ", function() return Cfg.autoQuests end, function(v) Cfg.autoQuests = v end)
     makeToggle(pQ, "รับ & ส่งเควสอัตโนมัติ", function() return Cfg.autoClaimAccept end, function(v) Cfg.autoClaimAccept = v end)
-    makeToggle(pQ, "ฟาร์มข้อ Pollen/Goo/Mob/Snowflake", function() return Cfg.autoFarmTasks end, function(v) Cfg.autoFarmTasks = v end)
-    makeToggle(pQ, "ป้อน Treat อัตโนมัติ (เมื่อมีเควส Feed)", function() return Cfg.autoFeedTreats end, function(v) Cfg.autoFeedTreats = v end)
-    makeStepper(pQ, "จำกัดป้อน Treat ต่อครั้ง", function() return Cfg.maxTreatsPerQuest end, function(v) Cfg.maxTreatsPerQuest = v end, 100, 100, 5000)
+    makeToggle(pQ, "ฟาร์มข้อ Pollen/Goo/Mob/Honey/Snow/Bloom", function() return Cfg.autoFarmTasks end, function(v) Cfg.autoFarmTasks = v end)
+    makeToggle(pQ, "ป้อน Treat อัตโนมัติ (Feed Treats)", function() return Cfg.autoFeedTreats end, function(v) Cfg.autoFeedTreats = v end)
+    makeStepper(pQ, "จำกัดป้อน Treat ต่อครั้ง", function() return Cfg.maxTreatsPerQuest end, function(v) Cfg.maxTreatsPerQuest = v end, 50, 50, 5000)
 
     App.UI.QuestSummary = makeLabel(pQ, "สรุปเควส: กำลังสแกน...", 11, C.Amber, true)
     App.UI.QuestBox = makeLabel(pQ, "-", 10, C.Muted, false)
     App.UI.QuestBox.Size = UDim2.new(1, 0, 0, 110)
     App.UI.QuestBox.TextYAlignment = Enum.TextYAlignment.Top
 
-    makeLabel(pQ, "เลือก NPC เควสคริสต์มาส:", 11, C.Text, true)
+    makeLabel(pQ, "เลือก NPC เควสคริสต์มาส (17 ตัว):", 11, C.Text, true)
     for _, n in ipairs(BEESMAS_NPCS) do
         local key = n.Key
         makeToggle(pQ, n.Label, function() return Cfg.npcs[key] end, function(v) Cfg.npcs[key] = v end)
     end
 
-    -- TAB 3: เก็บของ
+    -- TAB 4: เก็บของ
     local pL = pages.loot
     makeToggle(pL, "เก็บของ Beesmas อัตโนมัติ (Toys)", function() return Cfg.autoToys end, function(v) Cfg.autoToys = v end)
     makeToggle(pL, "เปิดกล่อง Gift Box อัตโนมัติ (13 กล่อง)", function() return Cfg.autoGifts end, function(v) Cfg.autoGifts = v end)
     makeToggle(pL, "เก็บ Snowflake อัตโนมัติ", function() return Cfg.autoSnowflakes end, function(v) Cfg.autoSnowflakes = v end)
     makeToggle(pL, "เก็บ Dispenser เสริม (Glue/Clock/Pass)", function() return Cfg.autoDispensers end, function(v) Cfg.autoDispensers = v end)
 
-    makeLabel(pL, "ของ Beesmas (เลือกเปิด/ปิดแยกได้):", 11, C.Text, true)
+    makeLabel(pL, "ของ Beesmas (13 ชิ้น):", 11, C.Text, true)
     for _, t in ipairs(BEESMAS_TOYS) do
         local tName = t.Name
         makeToggle(pL, t.Label, function() return Cfg.toys[tName] end, function(v) Cfg.toys[tName] = v end)
@@ -1644,9 +2080,9 @@ function UI.build()
         makeToggle(pL, d.Label, function() return Cfg.dispensers[dName] end, function(v) Cfg.dispensers[dName] = v end)
     end
 
-    -- TAB 4: การเดิน
+    -- TAB 5: การเดิน
     local pM = pages.move
-    makeLabel(pM, "⚠ WalkSpeed / Tween มีความเสี่ยงถูกตรวจจับ — ค่าเริ่มต้นตั้งเป็น Safe ให้แล้ว", 10, C.Amber, true)
+    makeLabel(pM, "⚠ WalkSpeed / Tween มีความเสี่ยงถูกตรวจจับ — ค่าเริ่มต้น Safe", 10, C.Amber, true)
     local modeBtns = {}
     local function syncModeBtns()
         for m, b in pairs(modeBtns) do
@@ -1680,14 +2116,15 @@ function UI.build()
     makeStepper(pM, "ความเร็ว Tween", function() return Cfg.tweenSpeed end, function(v) Cfg.tweenSpeed = v end, 5, 30, 120)
     makeStepper(pM, "ระยะเก็บ Snowflake (studs)", function() return Cfg.snowScanRange end, function(v) Cfg.snowScanRange = v end, 20, 60, 320)
 
-    -- TAB 5: ตั้งค่า
+    -- TAB 6: ตั้งค่า
     local pC = pages.cfg
-    makeToggle(pC, "พักเมื่อใช้คู่ Atlas/กำลังแปลงน้ำผึ้ง", function() return Cfg.pauseWhenConverting end, function(v) Cfg.pauseWhenConverting = v end)
+    makeToggle(pC, "พักเมื่อกำลังแปลงน้ำผึ้ง (Dual Friendly)", function() return Cfg.pauseWhenConverting end, function(v) Cfg.pauseWhenConverting = v end)
     makeToggle(pC, "วางสปริงเกอร์ตอนฟาร์มเควส", function() return Cfg.autoSprinkler end, function(v) Cfg.autoSprinkler = v end)
     makeToggle(pC, "กลับรังแปลงเมื่อกระเป๋าเต็ม", function() return Cfg.autoConvert end, function(v) Cfg.autoConvert = v end)
     makeToggle(pC, "ใช้ Gumdrops ช่วยเควส Goo", function() return Cfg.useGumdrops end, function(v) Cfg.useGumdrops = v end)
     makeStepper(pC, "กลับรังเมื่อกระเป๋า (%)", function() return Cfg.convertAt end, function(v) Cfg.convertAt = v end, 5, 50, 100)
     makeStepper(pC, "รอบเช็ก Toys (วินาที)", function() return Cfg.toyScanInterval end, function(v) Cfg.toyScanInterval = v end, 10, 15, 180)
+    makeStepper(pC, "รอบกวาดกำแพง/รูน/สติกเกอร์ (วิ)", function() return Cfg.wallScanInterval end, function(v) Cfg.wallScanInterval = v end, 5, 10, 120)
     makeStepper(pC, "รอบเช็ก Quests (วินาที)", function() return Cfg.questScanInterval end, function(v) Cfg.questScanInterval = v end, 5, 5, 60)
 
     makeButton(pC, "💾 บันทึกการตั้งค่า", C.Green, function()
@@ -1701,12 +2138,16 @@ end
 function UI.refreshHome()
     if App.UI.StatsLabel then
         App.UI.StatsLabel.Text = string.format(
-            "ส่งเควส: %d | รับใหม่: %d | Toys: %d | Gifts: %d | Snow: %d",
-            App.Stats.QuestsClaimed,
-            App.Stats.QuestsAccepted,
-            App.Stats.ToysCollected,
-            App.Stats.GiftsOpened,
-            App.Stats.Snowflakes
+            "เควส(ส่ง/รับ): %d/%d | Toys: %d | Gifts: %d | Snow: %d",
+            App.Stats.QuestsClaimed, App.Stats.QuestsAccepted,
+            App.Stats.ToysCollected, App.Stats.GiftsOpened, App.Stats.Snowflakes
+        )
+    end
+    if App.UI.NewStatsLabel then
+        App.UI.NewStatsLabel.Text = string.format(
+            "Anomaly: %d | รูนกำแพง: %d | สติกเกอร์: %d | Bloom: %d | Ants: %d",
+            App.Stats.Anomalies, App.Stats.WallRunes, App.Stats.WallStickers,
+            App.Stats.Blooms, App.Stats.EscapedAnts
         )
     end
     if App.UI.QuestSummary then
@@ -1714,13 +2155,11 @@ function UI.refreshHome()
     end
     if App.UI.QuestBox then
         if #App.QuestEntries == 0 then
-            App.UI.QuestBox.Text = "(ไม่พบเควส Beesmas ที่ค้าง — กด 'รับ+ส่งเควสทันที' หรือเช็ก NPC ในรายการด้านล่าง)"
+            App.UI.QuestBox.Text = "(ไม่มีเควส Beesmas ที่ค้าง — กด 'รับ+ส่งเควสทันที' หรือเช็ก NPC)"
         else
             local show = {}
             local lim = math.min(#App.QuestEntries, 8)
-            for i = 1, lim do
-                table.insert(show, App.QuestEntries[i])
-            end
+            for i = 1, lim do table.insert(show, App.QuestEntries[i]) end
             App.UI.QuestBox.Text = table.concat(show, "\n")
         end
     end
@@ -1746,7 +2185,7 @@ genv.__BSS_BEESMAS2026_CLEANUP = function()
 end
 
 -- ============================================================
--- Main Startup & Worker Loop
+-- Main Startup & Priority Worker Loop
 -- ============================================================
 local okInit, errInit = pcall(function()
     local _, hum = getChar()
@@ -1754,16 +2193,15 @@ local okInit, errInit = pcall(function()
     UI.build()
     Quests.scanProgress()
     UI.refreshHome()
-    setStatus("พร้อมใช้งาน (" .. Cfg.moveMode .. ")")
+    setStatus("พร้อมใช้งาน v" .. App.Version .. " (" .. Cfg.moveMode .. ")")
 end)
 
 if not okInit then
-    warn("[Beesmas2026Pack] Init failed: " .. tostring(errInit))
+    warn("[Beesmas2026Pack v2] Init failed: " .. tostring(errInit))
 end
 
 task.spawn(function()
-    local lastToy = 0
-    local lastQuest = 0
+    local lastToy, lastWall, lastQuest = 0, 0, 0
     while App.Running do
         local okLoop, errLoop = pcall(function()
             if not Cfg.enabled or App.PausedByUser then
@@ -1771,48 +2209,56 @@ task.spawn(function()
                 return
             end
 
-            local now = os.clock()
+            -- 0. Highest priority: Active 2026-12-25 Anomalies (Sunflower / Bamboo / Rosebuds)
+            if Anomalies.step() then
+                UI.refreshHome()
+                return
+            end
 
-            -- Check pause if already converting at hive (friendly with Atlas v1.3.0)
+            -- Pause gently if converting at hive (friendly with Atlas v1.3.0)
             if Cfg.pauseWhenConverting then
                 local hPos = Remotes.getHiveSpawnPos()
                 local _, _, r = getChar()
                 if hPos and r and dist3(r.Position, hPos) < 12 and getBagPct() > 5 then
                     setStatus("รอแปลงน้ำผึ้งเสร็จ...")
-                    task.wait(1.5)
+                    task.wait(1.2)
                     return
                 end
             end
 
-            -- 1. Periodic Beesmas Toys / Gift Boxes / Dispensers
+            local now = os.clock()
+
+            -- 1. Periodic Wall Runes + Hidden Wall Stickers + Escaped Ants
+            if (now - lastWall) >= (tonumber(Cfg.wallScanInterval) or 20) then
+                lastWall = now
+                WallLoot.checkWallRunes()
+                WallLoot.collectWallStickers()
+                WallLoot.huntEscapedAnts()
+            end
+
+            -- 2. Periodic Beesmas Toys / 13 Gift Boxes / Dispensers
             if (now - lastToy) >= (tonumber(Cfg.toyScanInterval) or 25) then
                 lastToy = now
-                if Cfg.autoToys then
-                    Beesmas.collectAllToys(false)
-                end
-                if Cfg.autoGifts then
-                    Beesmas.openAllGiftBoxes()
-                end
-                if Cfg.autoDispensers then
-                    Beesmas.collectDispensers()
-                end
+                if Cfg.autoToys then Beesmas.collectAllToys(false) end
+                if Cfg.autoGifts then Beesmas.openAllGiftBoxes() end
+                if Cfg.autoDispensers then Beesmas.collectDispensers() end
             end
 
-            -- 2. Periodic Snowflakes
-            if Cfg.autoSnowflakes then
-                Beesmas.collectSnowflakes(4)
-            end
+            -- 3. Snowflakes & Blooms nearby
+            if Cfg.autoSnowflakes then Beesmas.collectSnowflakes(4) end
+            if Cfg.autoBlooms then WallLoot.farmBlooms(false) end
 
-            -- 3. Periodic Beesmas Quests claim/accept & execute
+            -- 4. Periodic Beesmas Quests Claim/Accept & Step
             if Cfg.autoQuests and (now - lastQuest) >= (tonumber(Cfg.questScanInterval) or 10) then
                 lastQuest = now
-                if Cfg.autoClaimAccept then
-                    Quests.ClaimAndAcceptAll()
-                end
+                if Cfg.autoClaimAccept then Quests.ClaimAndAcceptAll() end
                 local nextEntry = Quests.scanProgress()
                 UI.refreshHome()
                 if Cfg.autoFarmTasks and nextEntry then
+                    -- In dual mode, yield generic pollen tasks only if there's nothing urgent? No — run targeted quest tasks!
                     Quests.stepTask(nextEntry)
+                elseif Cfg.dualWithAtlas then
+                    setStatus("คู่ Atlas: ว่างงาน (ปล่อย Atlas ฟาร์มหลัก)")
                 else
                     setStatus("รอเควส/ของรอบถัดไป (" .. App.ActiveQuestText .. ")")
                 end
@@ -1821,8 +2267,8 @@ task.spawn(function()
             end
         end)
         if not okLoop then
-            warn("[Beesmas2026Pack] Loop error: " .. tostring(errLoop))
+            warn("[Beesmas2026Pack v2] Loop error: " .. tostring(errLoop))
         end
-        task.wait(math.max(1, tonumber(Cfg.loopDelay) or 2))
+        task.wait(math.max(0.8, tonumber(Cfg.loopDelay) or 1.5))
     end
 end)
