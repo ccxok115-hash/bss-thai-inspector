@@ -1,7 +1,7 @@
 --[[
     Dual Launcher — กดทีเดียวเปิด 2 สคริปต์พร้อมกัน!
     1) Atlas v1.3.0 (ฟาร์มหลัก / Nectar / Planters / Combat)
-    2) ผึ้งไทย Beesmas 2026 Pack v2.1 (Anomalies ทานตะวัน-ไผ่-กุหลาบ / รูน-สติกเกอร์ติดกำแพง / เควส-ของ Beesmas)
+    2) ผึ้งไทย Beesmas 2026 Pack v2.2 (Anomalies ทานตะวัน-ไผ่-กุหลาบ / รูน-สติกเกอร์ติดกำแพง / เควส-ของ Beesmas)
 ]]
 
 local genv = (getgenv and getgenv()) or _G
@@ -41,11 +41,11 @@ local function runRemote(label, urls)
     return false
 end
 
-notify("Dual Launcher", "กำลังเปิด 2 สคริปต์: Atlas v1.3.0 + Beesmas 2026 v2.1")
+notify("Dual Launcher", "กำลังเปิด 2 สคริปต์: Atlas v1.3.0 + Beesmas 2026 v2.2")
 
 -- 1) Spawn Atlas v1.3.0 first (skip if already running)
 if _G.loading then
-    notify("Dual Launcher", "Atlas กำลังทำงานอยู่แล้ว — กำลังอัปเดต Beesmas 2026 v2.1")
+    notify("Dual Launcher", "Atlas กำลังทำงานอยู่แล้ว — กำลังอัปเดต Beesmas 2026 v2.2")
 else
     task.spawn(function()
         runRemote("Atlas v1.3.0", {
@@ -55,15 +55,15 @@ else
     end)
 end
 
--- 2) Wait 2.5s so Atlas UI initializes cleanly, then launch Beesmas 2026 Pack v2.1
+-- 2) Wait 2.5s so Atlas UI initializes cleanly, then launch Beesmas 2026 Pack v2.2
 task.spawn(function()
     if not _G.loading then
         task.wait(2.5)
     end
-    local ok = runRemote("Beesmas 2026 v2.1", {
+    local ok = runRemote("Beesmas 2026 v2.2", {
         "https://raw.githubusercontent.com/ccxok115-hash/bss-thai-inspector/main/beesmas2026.lua",
     })
     if ok then
-        notify("Dual Launcher", "เปิดครบ 2 สคริปต์เรียบร้อย! (Atlas + Beesmas 26 v2.1)")
+        notify("Dual Launcher", "เปิดครบ 2 สคริปต์เรียบร้อย! (Atlas + Beesmas 26 v2.2)")
     end
 end)
