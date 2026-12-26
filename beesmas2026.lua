@@ -1,5 +1,5 @@
 --[[
-    ผึ้งไทย Beesmas 2026 Pack v2.1
+    ผึ้งไทย Beesmas 2026 Pack v2.2
     อัปเกรดครบทุกฟีเจอร์อัปเดต 2026-12-25:
       • Anomalies 3 แบบ: 🌻 Sunflower Beams / 🎋 Bamboo Shoots / 🌹 Rosebuds (Brambles)
       • ของติดกำแพงใหม่: 🧱 Wall Runes (กดเปิด/เปลี่ยนรูปรูน) + 🖼️ Hidden Wall Stickers
@@ -27,7 +27,7 @@ local LocalPlayer = Players.LocalPlayer
 
 -- Module tables
 local App = {
-    Version = "2.1",
+    Version = "2.2",
     Running = true,
     PausedByUser = false,
     Status = "พร้อมทำงาน",
@@ -992,7 +992,9 @@ function Anomalies.step()
                 Anomalies.LastShardTime = os.clock()
                 setStatus("✨ กดใช้ Rune Shards ที่ Sunflower Field")
                 Move.GoTo(targetField.Position, 16, false)
-                Remotes.fire("PlayerActivesCommand", { Name = "RuneShards" })
+                Remotes.fire("PlayerActivesCommand", { Name = "Rune Shards" })
+                task.wait(0.45)
+                Remotes.fire("RuneShardsEvent", "Confirm", "Sunflower Field")
                 task.wait(0.8)
                 return true
             end
