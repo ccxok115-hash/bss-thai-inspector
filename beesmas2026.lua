@@ -1,5 +1,5 @@
 --[[
-    ผึ้งไทย Beesmas 2026 Pack v2.0
+    ผึ้งไทย Beesmas 2026 Pack v2.1
     อัปเกรดครบทุกฟีเจอร์อัปเดต 2026-12-25:
       • Anomalies 3 แบบ: 🌻 Sunflower Beams / 🎋 Bamboo Shoots / 🌹 Rosebuds (Brambles)
       • ของติดกำแพงใหม่: 🧱 Wall Runes (กดเปิด/เปลี่ยนรูปรูน) + 🖼️ Hidden Wall Stickers
@@ -27,7 +27,7 @@ local LocalPlayer = Players.LocalPlayer
 
 -- Module tables
 local App = {
-    Version = "2.0",
+    Version = "2.1",
     Running = true,
     PausedByUser = false,
     Status = "พร้อมทำงาน",
@@ -250,7 +250,7 @@ local function getObjPos(obj)
     if not obj then return nil end
     if obj:IsA("BasePart") then return obj.Position end
     if obj:IsA("Model") then
-        local p = obj.PrimaryPart or obj:FindFirstChild("Platform") or obj:FindFirstChild("CorePart") or obj:FindFirstChildWhichIsA("BasePart")
+        local p = obj.PrimaryPart or obj:FindFirstChild("Platform") or obj:FindFirstChild("CorePart") or obj:FindFirstChild("Centre") or obj:FindFirstChildWhichIsA("BasePart")
         if p then return p.Position end
     end
     local p2 = obj:FindFirstChildWhichIsA("BasePart", true)
@@ -726,6 +726,7 @@ end
 -- ============================================================
 local Anomalies = {
     LastShardTime = 0,
+    LastSeenFolder = nil,
 }
 
 function Anomalies.stepSunflower(folder)
@@ -954,20 +955,30 @@ function Anomalies.step()
     if happ then
         local sun = happ:FindFirstChild("SunflowerBeamsAnomaly")
         if sun and Cfg.autoSunflower then
-            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            if Anomalies.LastSeenFolder ~= sun then
+                Anomalies.LastSeenFolder = sun
+                App.Stats.Anomalies = App.Stats.Anomalies + 1
+            end
             return Anomalies.stepSunflower(sun)
         end
         local bam = happ:FindFirstChild("BambooMinigame")
         if bam and Cfg.autoBamboo then
-            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            if Anomalies.LastSeenFolder ~= bam then
+                Anomalies.LastSeenFolder = bam
+                App.Stats.Anomalies = App.Stats.Anomalies + 1
+            end
             return Anomalies.stepBamboo(bam)
         end
         local bra = happ:FindFirstChild("BrambleAnomaly")
         if bra and Cfg.autoRosebud then
-            App.Stats.Anomalies = App.Stats.Anomalies + 1
+            if Anomalies.LastSeenFolder ~= bra then
+                Anomalies.LastSeenFolder = bra
+                App.Stats.Anomalies = App.Stats.Anomalies + 1
+            end
             return Anomalies.stepRosebud(bra)
         end
     end
+    Anomalies.LastSeenFolder = nil
 
     -- Optional: use Rune Shards when in Sunflower/Bamboo/Rose field and no anomaly active
     if Cfg.autoUseRuneShards and (os.clock() - Anomalies.LastShardTime > 60) then
@@ -1042,15 +1053,37 @@ function WallLoot.collectWallStickers()
             if visible and clickable then
                 setStatus("🖼️ เก็บสติกเกอร์ติดกำแพง...")
                 if Move.GoTo(part.Position, 34, false) then
+                    local fired = false
                     if fireclickdetector then
                         local ok = pcall(fireclickdetector, cd)
                         if ok then
+                            fired = true
                             count = count + 1
                             App.Stats.WallStickers = App.Stats.WallStickers + 1
                         end
-                    else
-                        -- Remote fallback via HiddenStickerEvent is ID-mapped internally
-                        task.wait(0.1)
+                    end
+                    -- Backup: invoke HiddenStickerEvent via ClickDetector connection upvalue ID
+                    if (not fired) and getconnections and debug and debug.getupvalue then
+                        pcall(function()
+                            local conns = getconnections(cd.MouseClick)
+                            if conns and conns[1] and type(conns[1].Function) == "function" then
+                                local fn = conns[1].Function
+                                local uv = 1
+                                while uv <= 6 do
+                                    local okU, val = pcall(debug.getupvalue, fn, uv)
+                                    if not okU then break end
+                                    if type(val) == "number" or (type(val) == "string" and #val > 0 and #val < 40) then
+                                        local okR = Remotes.fire("HiddenStickerEvent", val)
+                                        if okR then
+                                            count = count + 1
+                                            App.Stats.WallStickers = App.Stats.WallStickers + 1
+                                            break
+                                        end
+                                    end
+                                    uv = uv + 1
+                                end
+                            end
+                        end)
                     end
                     task.wait(0.3)
                 end
@@ -1188,13 +1221,29 @@ function Beesmas.collectSnowflakes(maxCount)
                 break
             end
             local pos = getObjPos(obj)
-            local _, _, root = getChar()
-            if pos and root and dist3(root.Position, pos) <= (tonumber(Cfg.snowScanRange) or 180) then
-                setStatus("❄️ กำลังเก็บ Snowflake...")
-                if Move.GoTo(pos, 6, true) then
+            local char, _, root = getChar()
+            if pos and root and hDist(root.Position, pos) <= (tonumber(Cfg.snowScanRange) or 180) then
+                -- Project sky-spawning snowflake (Y + 100) straight down to ground level
+                local groundPos = Vector3.new(pos.X, root.Position.Y, pos.Z)
+                pcall(function()
+                    local params = RaycastParams.new()
+                    params.FilterType = Enum.RaycastFilterType.Exclude
+                    if char then
+                        params.FilterDescendantsInstances = { char, folder }
+                    else
+                        params.FilterDescendantsInstances = { folder }
+                    end
+                    local hit = workspace:Raycast(Vector3.new(pos.X, pos.Y + 2, pos.Z), Vector3.new(0, -180, 0), params)
+                    if hit and hit.Position then
+                        groundPos = Vector3.new(hit.Position.X, hit.Position.Y + 2, hit.Position.Z)
+                    end
+                end)
+                setStatus("❄️ กำลังไปรอรับ Snowflake...")
+                if Move.GoTo(groundPos, 5, true) then
+                    Remotes.fire("ToolCollect")
+                    task.wait(0.45)
                     count = count + 1
                     App.Stats.Snowflakes = App.Stats.Snowflakes + 1
-                    task.wait(0.2)
                 end
             end
         end
@@ -1516,9 +1565,15 @@ function Quests.scanProgress()
                 local okT, rt = pcall(tasks, data)
                 if okT then tasks = rt end
             end
-            local okP, prog = pcall(function()
-                return qMod:GetProgression(tasks, data, aq.StartValues, qName)
-            end)
+            local okP, prog = false, nil
+            if type(qMod.Progress) == "function" then
+                okP, prog = pcall(function() return qMod:Progress(qName, data) end)
+            end
+            if (not okP) or type(prog) ~= "table" then
+                okP, prog = pcall(function()
+                    return qMod:GetProgression(tasks, data, aq.StartValues, qName)
+                end)
+            end
             if type(tasks) == "table" and okP and type(prog) == "table" then
                 for i, tp in ipairs(prog) do
                     local pct = (type(tp) == "table" and tp[1]) or 0
